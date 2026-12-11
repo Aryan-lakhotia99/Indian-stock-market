@@ -600,8 +600,8 @@ def main() -> int:
     """CLI entrypoint for Mode A1 universe scan or Mode A2 single-stock audit."""
     parser = argparse.ArgumentParser(description="NSE Long-Term Fundamental Screener & Auditor")
     parser.add_argument("--ticker", type=str, help="Audit a specific NSE stock (Mode A2), e.g., POLYCAB or TCS.NS")
-    parser.add_argument("--universe", type=str, default="nifty200", choices=["nifty50", "nifty100", "nifty200", "nifty500"], help="Index universe for discovery")
-    parser.add_argument("--limit", type=int, default=200, help="Max constituents to scan")
+    parser.add_argument("--universe", type=str, default="nifty500", choices=["nifty50", "nifty100", "nifty200", "nifty500", "all_nse"], help="Index universe for discovery")
+    parser.add_argument("--limit", type=int, default=0, help="Max constituents to scan (0 = all)")
     parser.add_argument("--top", type=int, default=12, help="Top N discovery candidates to print")
     parser.add_argument("--workers", type=int, default=12, help="Concurrent fetch workers")
     parser.add_argument("--industry-pe", type=float, default=None, help="Override Industry P/E (single-stock audit)")
@@ -644,7 +644,9 @@ def main() -> int:
             _print_single_audit(rec)
         return 0
 
-    constituents = fetch_nse_constituents(args.universe)[: args.limit]
+    constituents = fetch_nse_constituents(args.universe)
+    if args.limit > 0:
+        constituents = constituents[: args.limit]
     records: list[dict[str, Any]] = []
     with ThreadPoolExecutor(max_workers=args.workers) as pool:
         futures = {pool.submit(analyze_stock, item["ticker"], item["industry"]): item for item in constituents}

@@ -300,3 +300,416 @@ def export_report(
     with open(out_path, "w", encoding="utf-8") as fh:
         fh.write("\n".join(lines) + "\n")
     return out_path
+
+
+def compute_adx(df: pd.DataFrame, period: int = 14) -> tuple[pd.Series, pd.Series, pd.Series]:
+    """Compute Wilder-smoothed ADX(14), +DI, and -DI without external TA libraries."""
+    high = df["High"]
+    low = df["Low"]
+    prev_close = df["Close"].shift(1)
+
+    up_move = high.diff()
+    down_move = -low.diff()
+
+    plus_dm = np.where((up_move > down_move) & (up_move > 0), up_move, 0.0)
+    minus_dm = np.where((down_move > up_move) & (down_move > 0), down_move, 0.0)
+
+    tr = pd.concat([
+        high - low,
+        (high - prev_close).abs(),
+        (low - prev_close).abs(),
+    ], axis=1).max(axis=1)
+
+    atr = tr.ewm(alpha=1.0 / period, adjust=False, min_periods=period).mean().replace(0, np.nan)
+    plus_di = 100.0 * pd.Series(plus_dm, index=df.index).ewm(alpha=1.0 / period, adjust=False, min_periods=period).mean() / atr
+    minus_di = 100.0 * pd.Series(minus_dm, index=df.index).ewm(alpha=1.0 / period, adjust=False, min_periods=period).mean() / atr
+    dx = 100.0 * (plus_di - minus_di).abs() / (plus_di + minus_di).replace(0, np.nan)
+    adx = dx.ewm(alpha=1.0 / period, adjust=False, min_periods=period).mean()
+    return adx, plus_di, minus_di
+
+
+def compute_macd(
+    close: pd.Series,
+    fast: int = 12,
+    slow: int = 26,
+    signal: int = 9,
+) -> tuple[pd.Series, pd.Series, pd.Series]:
+    """Compute MACD line, Signal line, and Histogram."""
+    ema_fast = close.ewm(span=fast, adjust=False).mean()
+    ema_slow = close.ewm(span=slow, adjust=False).mean()
+    macd = ema_fast - ema_slow
+    sig = macd.ewm(span=signal, adjust=False).mean()
+    return macd, sig, macd - sig
+
+
+def compute_obv(df: pd.DataFrame) -> pd.Series:
+    """Compute On-Balance Volume (OBV)."""
+    direction = np.sign(df["Close"].diff().fillna(0.0))
+    return (direction * df["Volume"]).cumsum()
+
+
+def fetch_nse_live_quote(symbol: str, timeout: int = 8) -> dict[str, Any] | None:
+    """Fetch near-live NSE equity quote (Free No-Broker Hybrid); returns None on failure."""
+    clean_sym = symbol.strip().upper().replace(".NS", "").replace(".BO", "")
+    if not clean_sym or clean_sym.startswith("^"):
+        return None
+    headers = {
+        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/126.0.0.0 Safari/537.36",
+        "Accept": "application/json, text/plain, */*",
+        "Accept-Language": "en-US,en;q=0.9",
+        "Referer": f"https://www.nseindia.com/get-quotes/equity?symbol={clean_sym}",
+    }
+    try:
+        sess = requests.Session()
+        sess.get("https://www.nseindia.com", headers=headers, timeout=timeout)
+        resp = sess.get(
+            f"https://www.nseindia.com/api/quote-equity?symbol={clean_sym}",
+            headers=headers,
+            timeout=timeout,
+        )
+        if resp.status_code != 200:
+            return None
+        data = resp.json()
+        pinfo = data.get("priceInfo") or {}
+        intra = pinfo.get("intraDayHighLow") or {}
+        meta = data.get("metadata") or {}
+        ltp = pinfo.get("lastPrice")
+        if ltp is None:
+            return None
+        return {
+            "symbol": clean_sym,
+            "ltp": round(float(ltp), 2),
+            "prev_close": pinfo.get("previousClose"),
+            "open": pinfo.get("open"),
+            "day_high": intra.get("max"),
+            "day_low": intra.get("min"),
+            "pchange": round(float(pinfo.get("pChange", 0.0)), 2),
+            "vwap": pinfo.get("vwap"),
+            "last_update_time": meta.get("lastUpdateTime"),
+            "source": "NSE India Live",
+        }
+    except Exception:
+        return None
+
+
+def detect_smc_structure(df: pd.DataFrame) -> dict[str, Any]:
+    """Detect SMC market structure (BOS, CHoCH, IDM sweep, FVG, Order Blocks, PDH/PDL)."""
+    if df is None or len(df) < 20:
+        return {
+            "structure_bias": "NEUTRAL",
+            "bos_level": None,
+            "choch_level": None,
+            "idm_level": None,
+            "idm_swept": False,
+            "demand_ob": None,
+            "supply_ob": None,
+            "fvg_zone": None,
+            "pdh_pdl_sweep": "None",
+        }
+
+    work = df.tail(90).copy()
+    highs = work["High"].values
+    lows = work["Low"].values
+    opens = work["Open"].values
+    closes = work["Close"].values
+
+    swing_highs: list[tuple[int, float]] = []
+    swing_lows: list[tuple[int, float]] = []
+    for i in range(2, len(work) - 2):
+        if highs[i] > highs[i - 1] and highs[i] > highs[i - 2] and highs[i] >= highs[i + 1] and highs[i] >= highs[i + 2]:
+            swing_highs.append((i, float(highs[i])))
+        if lows[i] < lows[i - 1] and lows[i] < lows[i - 2] and lows[i] <= lows[i + 1] and lows[i] <= lows[i + 2]:
+            swing_lows.append((i, float(lows[i])))
+
+    last_close = float(closes[-1])
+    last_sh = swing_highs[-1][1] if swing_highs else float(highs[:-1].max())
+    prev_sh = swing_highs[-2][1] if len(swing_highs) >= 2 else last_sh
+    last_sl = swing_lows[-1][1] if swing_lows else float(lows[:-1].min())
+    prev_sl = swing_lows[-2][1] if len(swing_lows) >= 2 else last_sl
+
+    # Body-close BOS / CHoCH evaluation
+    bull_bos = last_close > last_sh
+    bear_choch = last_close < last_sl and last_sh >= prev_sh
+    bear_bos = last_close < last_sl and last_sh < prev_sh
+
+    if bull_bos or (last_sh > prev_sh and last_sl > prev_sl and last_close >= last_sl):
+        bias = "BULLISH"
+    elif bear_choch or bear_bos or (last_sh < prev_sh and last_sl < prev_sl):
+        bias = "BEARISH"
+    else:
+        bias = "SIDEWAYS"
+
+    # Inducement (IDM): last valid pullback low in bullish impulse (or high in bearish)
+    idm_level = None
+    idm_swept = False
+    if len(work) >= 8:
+        recent_slice = work.iloc[-15:-1]
+        if bias == "BULLISH":
+            # Pullback candles that swept a prior candle's low
+            pb_lows = [
+                float(recent_slice["Low"].iloc[k])
+                for k in range(1, len(recent_slice))
+                if float(recent_slice["Low"].iloc[k]) < float(recent_slice["Low"].iloc[k - 1])
+            ]
+            idm_level = round(pb_lows[-1], 2) if pb_lows else round(last_sl, 2)
+            # Check if recent 3 candles wicked/swept below IDM and closed back above
+            idm_swept = any(
+                float(lows[-k]) <= idm_level and float(closes[-k]) >= idm_level
+                for k in range(1, min(5, len(work)))
+            )
+        else:
+            pb_highs = [
+                float(recent_slice["High"].iloc[k])
+                for k in range(1, len(recent_slice))
+                if float(recent_slice["High"].iloc[k]) > float(recent_slice["High"].iloc[k - 1])
+            ]
+            idm_level = round(pb_highs[-1], 2) if pb_highs else round(last_sh, 2)
+            idm_swept = any(
+                float(highs[-k]) >= idm_level and float(closes[-k]) <= idm_level
+                for k in range(1, min(5, len(work)))
+            )
+
+    # Unmitigated 3-candle FVG & adjacent Order Block in last 25 bars
+    bull_fvg = None
+    bear_fvg = None
+    demand_ob = None
+    supply_ob = None
+    start_k = max(2, len(work) - 25)
+    for k in range(start_k, len(work)):
+        c1_h, c1_l = float(highs[k - 2]), float(lows[k - 2])
+        c3_h, c3_l = float(highs[k]), float(lows[k])
+        if c3_l > c1_h:
+            # Bullish FVG; check not completely mitigated below c1_h after k
+            if lows[k:].min() > c1_h:
+                bull_fvg = (round(c1_h, 2), round(c3_l, 2))
+                # Order block: last red candle at k-2 or k-1
+                ob_idx = k - 1 if closes[k - 1] < opens[k - 1] else k - 2
+                demand_ob = (round(float(lows[ob_idx]), 2), round(float(highs[ob_idx]), 2))
+        if c3_h < c1_l:
+            if highs[k:].max() < c1_l:
+                bear_fvg = (round(c3_h, 2), round(c1_l, 2))
+                ob_idx = k - 1 if closes[k - 1] > opens[k - 1] else k - 2
+                supply_ob = (round(float(lows[ob_idx]), 2), round(float(highs[ob_idx]), 2))
+
+    # PDH / PDL sweep (IFC liquidity grab on latest bar)
+    pdh_pdl_sweep = "None"
+    if len(work) >= 2:
+        pdh = float(highs[-2])
+        pdl = float(lows[-2])
+        if float(lows[-1]) < pdl and float(closes[-1]) > pdl:
+            pdh_pdl_sweep = f"PDL Sweep Bullish IFC ({round(pdl, 2)})"
+        elif float(highs[-1]) > pdh and float(closes[-1]) < pdh:
+            pdh_pdl_sweep = f"PDH Sweep Bearish IFC ({round(pdh, 2)})"
+
+    return {
+        "structure_bias": bias,
+        "bos_level": round(last_sh if bias != "BEARISH" else last_sl, 2),
+        "choch_level": round(last_sl if bias == "BULLISH" else last_sh, 2),
+        "idm_level": idm_level,
+        "idm_swept": idm_swept,
+        "demand_ob": demand_ob,
+        "supply_ob": supply_ob,
+        "fvg_zone": bull_fvg if bias != "BEARISH" else bear_fvg,
+        "pdh_pdl_sweep": pdh_pdl_sweep,
+    }
+
+
+def analyze_tech_smc(
+    daily_df: pd.DataFrame,
+    weekly_df: pd.DataFrame | None = None,
+    ltp: float | None = None,
+    capital: float = 100000.0,
+    risk_pct: float = 2.0,
+) -> dict[str, Any]:
+    """Compute unified Classical Technical + SMC scorecard (/10) and Entry/SL/Target/Exit plan."""
+    close = daily_df["Close"]
+    price = float(ltp) if ltp is not None else float(close.iloc[-1])
+
+    dma8 = float(close.rolling(8, min_periods=5).mean().iloc[-1])
+    dma20 = float(close.rolling(20, min_periods=10).mean().iloc[-1])
+    dma50 = float(close.rolling(50, min_periods=20).mean().iloc[-1])
+    dma200 = float(close.rolling(200, min_periods=60).mean().iloc[-1]) if len(close) >= 60 else dma50
+
+    dma20_prev = float(close.rolling(20, min_periods=10).mean().iloc[-5]) if len(close) >= 15 else dma20
+    dma50_prev = float(close.rolling(50, min_periods=20).mean().iloc[-5]) if len(close) >= 25 else dma50
+
+    adx_s, pdi_s, ndi_s = compute_adx(daily_df, 14)
+    adx = float(adx_s.iloc[-1]) if pd.notna(adx_s.iloc[-1]) else 20.0
+    pdi = float(pdi_s.iloc[-1]) if pd.notna(pdi_s.iloc[-1]) else 20.0
+    ndi = float(ndi_s.iloc[-1]) if pd.notna(ndi_s.iloc[-1]) else 20.0
+
+    rsi_s = compute_rsi(close, 14)
+    d_rsi = float(rsi_s.iloc[-1]) if pd.notna(rsi_s.iloc[-1]) else 50.0
+    w_rsi = None
+    w_above_50 = True
+    if weekly_df is not None and len(weekly_df) >= 15:
+        w_rsi_s = compute_rsi(weekly_df["Close"], 14)
+        if pd.notna(w_rsi_s.iloc[-1]):
+            w_rsi = round(float(w_rsi_s.iloc[-1]), 1)
+        w_ema50 = float(weekly_df["Close"].ewm(span=min(50, len(weekly_df)), adjust=False).mean().iloc[-1])
+        w_above_50 = float(weekly_df["Close"].iloc[-1]) >= w_ema50
+
+    _, _, macd_hist_s = compute_macd(close)
+    macd_hist = float(macd_hist_s.iloc[-1]) if pd.notna(macd_hist_s.iloc[-1]) else 0.0
+    macd_rising = len(macd_hist_s) >= 2 and float(macd_hist_s.iloc[-1]) > float(macd_hist_s.iloc[-2])
+
+    obv_s = compute_obv(daily_df)
+    obv_rising = len(obv_s) >= 10 and float(obv_s.iloc[-1]) > float(obv_s.iloc[-10])
+
+    atr_s = compute_atr(daily_df, 14)
+    atr = float(atr_s.iloc[-1]) if pd.notna(atr_s.iloc[-1]) else price * 0.02
+
+    # Railway-Line check: 20 DMA > 50 DMA and both sloping up in parallel
+    if dma20 > dma50 and dma20 > dma20_prev and dma50 > dma50_prev:
+        railway = "BULL_RAILWAY"
+    elif dma20 < dma50 and dma20 < dma20_prev and dma50 < dma50_prev:
+        railway = "BEAR_RAILWAY"
+    else:
+        railway = "CONSOLIDATING"
+
+    # Market regime classification (ADX)
+    if adx < 20:
+        regime = "SIDEWAYS_RANGE"
+    elif adx > 40 and pdi > ndi:
+        regime = "OVEREXTENDED_BULL"
+    elif pdi >= ndi:
+        regime = "STRONG_TREND_BULL" if adx >= 25 else "TREND_START_BULL"
+    else:
+        regime = "TREND_BEAR"
+
+    smc = detect_smc_structure(daily_df)
+    d_pats = detect_candlestick_patterns(daily_df, lookback=3, require_volume=False)
+    bull_pat = next((p for p in reversed(d_pats) if p["bias"] == "LONG"), None)
+    bear_pat = next((p for p in reversed(d_pats) if p["bias"] == "SHORT"), None)
+
+    # Technical + SMC Score (/10)
+    score = 0.0
+    reasons_pro: list[str] = []
+    reasons_warn: list[str] = []
+
+    # 1) Multi-Timeframe Trend (0-2.5)
+    if w_above_50:
+        score += 0.75
+        reasons_pro.append("Weekly trend above 50 W-EMA")
+    else:
+        reasons_warn.append("Weekly close below 50 W-EMA (HTF weak)")
+    if price > dma50 and price > dma200:
+        score += 1.0
+        reasons_pro.append(f"Price above 50 DMA ({round(dma50, 1)}) & 200 DMA ({round(dma200, 1)})")
+    else:
+        reasons_warn.append(f"Price below 50/200 DMA ({round(dma50, 1)} / {round(dma200, 1)})")
+    if railway == "BULL_RAILWAY":
+        score += 0.75
+        reasons_pro.append("Railway-Line bullish (20 & 50 DMA parallel rising)")
+
+    # 2) ADX Regime (0-2.0)
+    if adx >= 20 and pdi > ndi:
+        score += 2.0 if adx <= 40 else 1.25
+        reasons_pro.append(f"ADX {round(adx, 1)} (+DI {round(pdi, 1)} > -DI {round(ndi, 1)})")
+        if adx > 40:
+            reasons_warn.append(f"ADX {round(adx, 1)} > 40 overextended (trail tight)")
+    elif adx < 20:
+        score += 0.75 if d_rsi <= 45 else 0.5
+        reasons_warn.append(f"ADX {round(adx, 1)} < 20 (sideways chop — size 60%)")
+    else:
+        reasons_warn.append(f"Bearish DI (-DI {round(ndi, 1)} > +DI {round(pdi, 1)})")
+
+    # 3) Momentum & OBV (0-2.0)
+    if macd_hist > 0 or macd_rising:
+        score += 0.75
+    if 40 <= d_rsi <= 68:
+        score += 0.75
+        reasons_pro.append(f"Healthy Daily RSI {round(d_rsi, 1)}")
+    elif d_rsi > 72:
+        reasons_warn.append(f"Daily RSI {round(d_rsi, 1)} overbought — wait for pullback")
+    if obv_rising:
+        score += 0.5
+        reasons_pro.append("OBV rising (accumulation)")
+    else:
+        reasons_warn.append("OBV flat/falling")
+
+    # 4) SMC Structure (0-2.5)
+    if smc["structure_bias"] == "BULLISH":
+        score += 1.25
+        reasons_pro.append(f"SMC Bullish structure (BOS > {smc['bos_level']})")
+    elif smc["structure_bias"] == "BEARISH":
+        reasons_warn.append(f"SMC Bearish structure / CHoCH (< {smc['choch_level']})")
+    if smc["idm_swept"] or "Bullish" in smc["pdh_pdl_sweep"]:
+        score += 0.75
+        reasons_pro.append("Liquidity / IDM swept (institutional trigger)")
+    elif smc["structure_bias"] == "BULLISH":
+        reasons_warn.append(f"No IDM sweep yet (IDM at {smc['idm_level']})")
+    if smc["demand_ob"] or smc["fvg_zone"]:
+        score += 0.5
+
+    # 5) Candlestick Trigger (0-1.0)
+    if bull_pat:
+        score += 1.0
+        reasons_pro.append(f"Daily {bull_pat['pattern']} ({bull_pat['vol_ratio']}x vol)")
+    elif bear_pat:
+        reasons_warn.append(f"Daily {bear_pat['pattern']} bearish warning")
+
+    tech_score = round(min(10.0, score), 2)
+
+    # Entry, Mechanical Stop-Loss, 1:3+ RR Targets & Position Sizing (2% Rule)
+    recent_low_10 = float(daily_df["Low"].tail(10).min())
+    ob_low = smc["demand_ob"][0] if smc["demand_ob"] else recent_low_10
+    raw_sl = min(recent_low_10, ob_low) - 0.25 * atr
+    # Keep stop realistic (at least 1.2 ATR away, capped at 8% below price for swing hygiene)
+    stop_loss = round(max(price * 0.92, min(raw_sl, price - 1.2 * atr)), 2)
+    risk_per_share = max(0.5, round(price - stop_loss, 2))
+    target_1 = round(price + 3.0 * risk_per_share, 2)
+    target_2 = round(price + 4.5 * risk_per_share, 2)
+
+    risk_budget = capital * (risk_pct / 100.0)
+    if adx < 20:
+        risk_budget *= 0.6  # 60% size rule in sideways ADX < 20
+    qty = int(risk_budget // risk_per_share)
+
+    # Final Action Verdict
+    if (
+        tech_score >= 6.5
+        and smc["structure_bias"] != "BEARISH"
+        and pdi >= ndi
+        and d_rsi <= 72
+        and not bear_pat
+    ):
+        action = "BUY"
+    elif tech_score >= 4.75 and smc["structure_bias"] != "BEARISH":
+        action = "WAIT"
+    else:
+        action = "AVOID_OR_EXIT"
+
+    trailing_exit = f"Close < 8 DMA (Rs {round(dma8, 2)}) or CHoCH < Rs {smc['choch_level']}"
+
+    return {
+        "tech_score": tech_score,
+        "action": action,
+        "regime": regime,
+        "railway": railway,
+        "adx": round(adx, 1),
+        "plus_di": round(pdi, 1),
+        "minus_di": round(ndi, 1),
+        "daily_rsi": round(d_rsi, 1),
+        "weekly_rsi": w_rsi,
+        "dma8": round(dma8, 2),
+        "dma20": round(dma20, 2),
+        "dma50": round(dma50, 2),
+        "dma200": round(dma200, 2),
+        "macd_hist": round(macd_hist, 2),
+        "obv_rising": obv_rising,
+        "smc": smc,
+        "bull_pattern": bull_pat["pattern"] if bull_pat else None,
+        "bear_pattern": bear_pat["pattern"] if bear_pat else None,
+        "entry": round(price, 2),
+        "stop_loss": stop_loss,
+        "target_1_3rr": target_1,
+        "target_2": target_2,
+        "rr_ratio": 3.0,
+        "qty": qty,
+        "risk_rs": round(risk_budget, 0),
+        "trailing_exit": trailing_exit,
+        "reasons_pro": reasons_pro,
+        "reasons_warn": reasons_warn,
+    }
+

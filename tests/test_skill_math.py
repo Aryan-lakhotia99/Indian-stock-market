@@ -10,7 +10,16 @@ import pandas as pd
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "scripts"))
 
-from common import detect_candlestick_patterns, export_report, normalize_nse_ticker, safe_cagr
+from common import (
+    analyze_tech_smc,
+    compute_adx,
+    compute_macd,
+    detect_candlestick_patterns,
+    detect_smc_structure,
+    export_report,
+    normalize_nse_ticker,
+    safe_cagr,
+)
 from fundamental_scan import compute_scorecard
 from intraday_scan import compute_session_vwap, evaluate_intraday_df
 from mf_analyzer import calculate_portfolio_overlap, compute_max_drawdown, compute_rolling_returns
@@ -129,6 +138,37 @@ class SkillMathTests(unittest.TestCase):
             self.assertIn("# Sample Report", md_text)
             self.assertIn("LUPIN.NS", md_text)
             self.assertIn("Ticker,Score,MoS_pct", csv_text)
+
+    def test_adx_macd_and_smc_analysis(self):
+        idx = pd.date_range("2026-06-01", periods=90, freq="B")
+        base = np.linspace(100.0, 145.0, 90)
+        # Inject a clean pullback + bullish rebound around bar 85-89
+        base[82:86] = [142.0, 139.0, 138.0, 141.0]
+        base[86:90] = [143.0, 146.0, 149.0, 152.0]
+        df = pd.DataFrame({
+            "Open": base - 0.8,
+            "High": base + 1.5,
+            "Low": base - 1.5,
+            "Close": base,
+            "Volume": np.full(90, 500000.0),
+        }, index=idx)
+
+        adx, pdi, ndi = compute_adx(df, 14)
+        self.assertGreater(float(adx.iloc[-1]), 20.0)
+        self.assertGreater(float(pdi.iloc[-1]), float(ndi.iloc[-1]))
+
+        _, _, hist = compute_macd(df["Close"])
+        self.assertGreater(float(hist.iloc[-1]), 0.0)
+
+        smc = detect_smc_structure(df)
+        self.assertEqual(smc["structure_bias"], "BULLISH")
+        self.assertIsNotNone(smc["bos_level"])
+
+        res = analyze_tech_smc(df, ltp=152.0, capital=100000.0, risk_pct=2.0)
+        self.assertGreaterEqual(res["tech_score"], 6.0)
+        self.assertGreater(res["target_1_3rr"], res["entry"])
+        self.assertGreater(res["entry"], res["stop_loss"])
+        self.assertGreater(res["qty"], 0)
 
 
 if __name__ == "__main__":

@@ -8,9 +8,11 @@
   <img src="https://img.shields.io/badge/License-MIT-green.svg?style=flat-square" alt="MIT License" />
   <img src="https://img.shields.io/badge/API%20Keys-Zero%20Required-brightgreen?style=flat-square" alt="Zero API Keys" />
   <img src="https://img.shields.io/badge/Coverage-NSE%20%7C%20BSE%20%7C%20AMFI-orange?style=flat-square" alt="NSE BSE AMFI" />
+  <img src="https://img.shields.io/badge/Backtester-Zero%20Look--Ahead-purple?style=flat-square" alt="Zero Look-Ahead Backtester" />
+  <img src="https://img.shields.io/badge/Monte%20Carlo-1000%2B%20Runs-teal?style=flat-square" alt="Monte Carlo 1000+ Runs" />
 </p>
 
-**Unified AI Agent Skill for Indian Stock Market (NSE/BSE) Fundamental Analysis (20-Pt Scorecard), Classical Technical + Smart Money Concepts (10-Pt SMC Scorecard), Broad-NSE Intraday Scanner, and Indian Mutual Fund Overlap Analyzer.**
+**Unified AI Agent Skill for Indian Stock Market (NSE/BSE) Fundamental Analysis (20-Pt Scorecard), Classical Technical + Smart Money Concepts (10-Pt SMC Scorecard), Broad-NSE Intraday Scanner, Indian Mutual Fund Overlap Analyzer, and Strategy Backtester + Monte Carlo Validator.**
 
 Built for **Antigravity**, **Claude Code**, **Cursor**, and **Gemini CLI**, this repository packages **all stock & mutual fund workflows into one single skill** ([SKILL.md](./SKILL.md) + Python `scripts/` + `references/`) — defaulting to **all 500 Nifty 500 stocks** (`all_nse` also supported) with a **Free No-Broker Live NSE Hybrid** (`nseindia.com` live LTP + `yfinance` `1W` / `1D` / `30m` / `15m` candles) and **zero paid API keys**.
 
@@ -23,10 +25,12 @@ Built for **Antigravity**, **Claude Code**, **Cursor**, and **Gemini CLI**, this
 - [Beginner 2-Minute Setup (Copy-Paste Prompts)](#beginner-2-minute-setup-copy-paste-prompts)
 - [Mode B: Broad-NSE Intraday Scanner & Trade Helper](#mode-b-broad-nse-intraday-scanner--trade-helper)
 - [Mode C: Mutual Fund Analyzer, Rolling Alpha & Overlap](#mode-c-mutual-fund-analyzer-rolling-alpha--overlap)
+- [Mode D: Strategy Backtester & Monte Carlo Validator](#mode-d-strategy-backtester--monte-carlo-validator)
 - [Direct CLI Reference & `--out` Export](#direct-cli-reference----out-export)
 - [Repository Structure](#repository-structure)
 - [FAQ (Frequently Asked Questions)](#faq-frequently-asked-questions)
 - [Running Tests & Disclaimers](#running-tests--disclaimers)
+- [Tags](#tags)
 
 ---
 
@@ -40,11 +44,13 @@ flowchart TD
     R -->|"Unified Both (Format 1 & Format 2)"| U2["scripts/tech_smc_scan.py (30-Pt Unified + Live NSE Hybrid)"]
     R -->|"Intraday 5m/15m"| B["scripts/intraday_scan.py (VWAP + 15m ORB + RVOL)"]
     R -->|"Mutual Fund / Overlap"| C["scripts/mf_analyzer.py (AMFI Rolling CAGR/Alpha + Overlap %)"]
+    R -->|"Backtest & Monte Carlo"| D["scripts/backtest_engine.py (Custom Rules + 1,000-Run MC)"]
 
     F & U2 --> O1["Score /20 or /30, PEG, Fair Price, MoS%, Verified Bank Targets"]
     T & U2 --> O2["ADX, Railway-Line, BOS/CHoCH/IDM/OB/FVG, Entry, SL, 1:3 RR, 8-DMA Trail, 2% Risk Qty"]
     B --> O3["GO/AVOID, Trigger Entry, SL, 1:2 & 1:3 Targets, 1% Risk Qty"]
     C --> O4["Direct TER, Rolling Beat %, Overlap Verdict, Core-Satellite SIP/STP"]
+    D --> O5["Win Rate, PF, NSE Net Return, P(Profit) vs P(Loss), 95% Worst DD, Best Regimes"]
 ```
 
 ---
@@ -147,6 +153,7 @@ Copy this folder to your agent's skill directory:
 | **Fundamental-Only Audit** | *"Give me a fundamental-only audit of `NEULANDLAB` with 20-point score, `PEG`, Margin of Safety, and big-bank brokerage targets."* |
 | **Scan All Intraday Setups (Mode B)** | *"Scan all NSE stocks on `5m`/`15m` right now and show every qualifying intraday setup with Entry, Stop-Loss, Targets, and share quantity for ₹1,00,000 capital."* |
 | **Compare Mutual Funds & Overlap (Mode C)** | *"Compare Parag Parikh Flexi Cap vs HDFC Flexi Cap Direct Growth. Check Direct expense ratio, 3Y rolling returns, portfolio overlap %, and SIP/STP timing."* |
+| **Backtest & Monte Carlo (Mode D)** | *"Backtest buying when `EMA 9` crosses above `EMA 21` and `ADX > 20` on `RELIANCE` for 3 years with `2%` SL and `1:3` target. Run Monte Carlo and tell me the probability of profit in simple English."* |
 
 ---
 
@@ -167,6 +174,17 @@ Full rubric: [references/mutual-fund-playbook.md](./references/mutual-fund-playb
 - **NAV & Benchmark Engine (`mfapi.in` + `yfinance`):** `1Y/3Y/5Y/10Y` CAGR, **1Y & 3Y Rolling Returns** (Mean, Min, Max, Beat %), **Alpha, Beta, Sharpe, Sortino, Downside Capture, Max Drawdown** (Direct Plan – Growth).
 - **20-Point MF Scorecard:** Rolling Consistency (`6 pts`), Risk-Adjusted Alpha (`6 pts`), Direct TER / Tenure / Turnover / AUM (`4 pts`), Overlap & Valuation (`4 pts`).
 - **Portfolio Overlap Math:** $\sum_{i \in X \cap Y} \min(w_{X,i}, w_{Y,i})$ (`< 20%` High Diversification, `20–35%` Moderate, `> 40%` Redundant).
+
+---
+
+## Mode D: Strategy Backtester & Monte Carlo Validator
+
+Full rubric: [references/backtest-playbook.md](./references/backtest-playbook.md)
+
+- **Plain-English Strategy $\rightarrow$ JSON Rule Engine:** Users can describe any indicator or price-action rule (`RSI`, `SMA`/`EMA`, `ADX`, `ATR`, `MACD`, `Bollinger Bands`, `Stochastic`, `SuperTrend`, `OBV`, `VWAP`, `RVOL`) or run built-in presets (`railway_line`, `rsi_trend_dip`, `ema_crossover`, `orb_vwap`).
+- **Zero Look-Ahead & Realistic NSE Costs:** Signals evaluated on completed bar `t` execute at `Open[t+1]` with conservative Stop-Loss-first intrabar tie-breaking, deducting `0.15%` round-trip costs for delivery (`1d`/`1wk`) or `0.06%` for intraday (`5m`/`15m`).
+- **Monte Carlo Simulation (`1,000+` Runs):** Bootstraps trade `R`-multiples with slippage jitter to report **Probability of Profit (`P(Profit)`) vs. Probability of Loss (`P(Loss)`)**, Median Return, `P10..P90` range, `95%` Worst-Case Drawdown, and Risk of Ruin (`>= 20%` DD).
+- **Walk-Forward & Regime Cases:** Compares **Older 70% vs. Recent 30%** Out-of-Sample performance and breaks down **Bull (`> 200SMA`)**, **Bear (`< 200SMA`)**, **Trending (`ADX > 20`)**, and **Sideways (`ADX <= 20`)** cases to highlight where `P(Profit) > P(Loss)`.
 
 ---
 
@@ -214,6 +232,15 @@ python scripts/mf_analyzer.py analyze --codes 122639 118989 --benchmark ^NSEI --
 echo '{"Fund A": {"HDFC Bank": 8.1, "Coal India": 5.8}, "Fund B": {"HDFCBANK": 9.2, "Coal India": 3.5}}' | python scripts/mf_analyzer.py overlap --stdin
 ```
 
+### Strategy Backtester & Monte Carlo Validator (`scripts/backtest_engine.py`)
+```bash
+# Backtest a built-in skill preset across Nifty 50 (top 10) with 1,000 Monte Carlo runs
+python scripts/backtest_engine.py --universe nifty50 --preset railway_line --interval 1d --period 3y --mc-runs 1000
+
+# Backtest a custom user indicator rule on a specific stock and export Markdown/JSON
+python scripts/backtest_engine.py --ticker RELIANCE.NS --interval 1d --period 3y --strategy-json '{"name":"RSI Dip","side":"LONG","entry_rules":[{"left":"RSI_14","op":"<","right":35},{"left":"Close","op":">","right":"SMA_200"}],"exit_rules":[],"stop_loss":{"type":"pct","value":3.0},"target":{"type":"rr","value":3.0}}' --out reports/backtest.md
+```
+
 ---
 
 ## Repository Structure
@@ -236,15 +263,18 @@ indian-stock-market/
 │   ├── fundamental-scorecard.md          # 20-pt Fundamental Scorecard & sector floors
 │   ├── technical-smc-playbook.md         # 10-pt Classical Technical + SMC + 2% Risk rules
 │   ├── intraday-playbook.md              # VWAP, 15m ORB, RVOL & 1% risk sizing
-│   └── mutual-fund-playbook.md           # 20-pt MF Scorecard, overlap & SIP/STP rules
+│   ├── mutual-fund-playbook.md           # 20-pt MF Scorecard, overlap & SIP/STP rules
+│   └── backtest-playbook.md              # Zero look-ahead, NSE costs, Monte Carlo & regime rules
 ├── scripts/
 │   ├── common.py                         # NSE constituents (nifty50..all_nse), ADX/MACD/OBV/SMC & Live NSE Hybrid
 │   ├── tech_smc_scan.py                  # Format 1 & 2 Unified (30-pt) + --tech-only (10-pt) scanner
 │   ├── fundamental_scan.py               # Fundamental-only Nifty 500 discovery & single-stock audit
 │   ├── intraday_scan.py                  # Broad-NSE 5m/15m intraday scanner & single-stock helper
-│   └── mf_analyzer.py                    # AMFI mfapi.in rolling CAGR/Alpha & overlap engine
+│   ├── mf_analyzer.py                    # AMFI mfapi.in rolling CAGR/Alpha & overlap engine
+│   └── backtest_engine.py                # Mode D strategy backtester & 1,000-run Monte Carlo simulator
 └── tests/
-    └── test_skill_math.py                # Automated unittest suite
+    ├── test_skill_math.py                # Core scorecard, intraday & MF unittest suite
+    └── test_backtest.py                  # Mode D backtester & Monte Carlo unittest suite
 ```
 
 ---
@@ -274,3 +304,9 @@ python -m unittest discover -s tests -v
 
 - **Educational & Research Tool Only:** Not SEBI-registered investment advice. Consult a SEBI-registered advisor and perform your own due diligence before investing.
 - **Brokerage Target Policy:** Named institutional targets (e.g., JP Morgan, Morgan Stanley) are displayed **only** when directly observed in live search output with firm name, rating, target price, and date.
+
+---
+
+## Tags
+
+`indian-stock-market` `nse` `bse` `amfi` `nifty-500` `fundamental-analysis` `technical-analysis` `smart-money-concepts` `intraday-trading` `mutual-funds` `backtesting` `monte-carlo-simulation` `walk-forward-analysis` `algorithmic-trading` `agent-skill`

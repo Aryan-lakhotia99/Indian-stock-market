@@ -1,6 +1,6 @@
 ---
 name: indian-stock-market
-description: Unified Indian Stock Market & Mutual Fund Analyst (NSE/BSE/AMFI). Combines 20-Point Fundamental Analysis with Classical Technical Analysis (Top-Down 50 DMA, ADX Regime Filter, Railway-Line 20/50/8 DMA, Patterns, OBV) and Institutional Smart Money Concepts (SMC: BOS, CHoCH, Inducement/IDM Sweeps, FVG Imbalance, Order Blocks, PDH/PDL) using a Free No-Broker Live NSE Hybrid. Supports: (1) Format 1 — Autonomous Live Stock Discovery across NSE stocks outputting a Unified Fundamental + Technical/SMC Table with exact Entry, Mechanical Stop-Loss, 1:3+ RR Targets, Trailing Exits, and 2% Risk Sizing; (2) Format 2 — Single-Stock Unified Audit telling you clearly whether to BUY, WAIT, or STOP/AVOID (and why), plus Named Big-Bank Targets; (3) Mode B — Fast Intraday 5m/15m Scanner & Trade Helper; (4) Mode C — Indian Mutual Fund Analyzer & Overlap Calculator.
+description: Unified Indian Stock Market & Mutual Fund Analyst (NSE/BSE/AMFI). Combines 20-Point Fundamental Analysis with Classical Technical Analysis (Top-Down 50 DMA, ADX Regime Filter, Railway-Line 20/50/8 DMA, Patterns, OBV) and Institutional Smart Money Concepts (SMC: BOS, CHoCH, Inducement/IDM Sweeps, FVG Imbalance, Order Blocks, PDH/PDL) using a Free No-Broker Live NSE Hybrid. Supports: (1) Format 1 — Autonomous Live Stock Discovery across NSE stocks outputting a Unified Fundamental + Technical/SMC Table with exact Entry, Mechanical Stop-Loss, 1:3+ RR Targets, Trailing Exits, and 2% Risk Sizing; (2) Format 2 — Single-Stock Unified Audit telling you clearly whether to BUY, WAIT, or STOP/AVOID (and why), plus Named Big-Bank Targets; (3) Mode B — Fast Intraday 5m/15m Scanner & Trade Helper; (4) Mode C — Indian Mutual Fund Analyzer & Overlap Calculator; (5) Mode D — Strategy Backtester & Monte Carlo Validator (tests custom indicator rules or built-in presets with zero look-ahead, NSE costs, and P(Profit) > P(Loss) probabilities).
 ---
 
 # Indian Stock Market (Unified Fundamental + Technical/SMC, Intraday & Mutual Funds)
@@ -16,6 +16,7 @@ Route the user's request to one or more modes:
 - **Format 2 — Single-Stock Unified Audit (Fundamental + Technical/SMC):** Triggered when the user **names one or more stocks** asking for analysis, score, entry/exit timing, or whether to buy/hold/stop ("Should I buy ACE?", "Analyze TCS", "Is Lupin investable?", "When to enter/exit Neuland?").
 - **Mode B — Fast Intraday 5m/15m Scanner & Trade Helper:** Triggered by "intraday", "today", "scalp", "5m/15m", "which stocks are moving", or "should I buy `<TICKER>` intraday today".
 - **Mode C — Mutual Fund Analyzer & Overlap Advisor:** Triggered by "mutual fund", "MF", "SIP", "STP", "compare fund X and Y", "overlap", "diversify", or "expense ratio".
+- **Mode D — Strategy Backtester & Monte Carlo Validator:** Triggered by "backtest", "test my strategy", "simulate strategy", "Monte Carlo", "historical win rate", or when a user describes an indicator rule and asks if it is profitable.
 - **Default:** If unspecified, run **Format 1 (Autonomous Unified Discovery)** and ask if they also want a **Mode B (Intraday Scan)** or **Mode C (Mutual Fund Check)**.
 
 ---
@@ -131,3 +132,25 @@ python scripts/mf_analyzer.py overlap --json '{"Fund X": {"HDFCBANK": 8.1, "ICIC
   - **Diversification Verdict** (Common stocks, combined overlap %, hidden sector duplication).
   - **Portfolio Sizing ("How to Add Quantity"):** Core (`60–70%`), Satellite (`20–30%`), Liquid/Debt (`10%+`), capping total equity funds at **3–5 funds**.
   - **Deployment Timing ("When & How to Add"):** Check live Nifty 50 P/E (`^NSEI` / web) — recommend **Monthly SIP + Lumpsum Top-Up** if cheap (`Nifty P/E < 20` or `>= 10%` market dip), steady **SIP** if fair (`P/E 20–23`), or **Liquid Fund + 6–12M STP** (no lumpsum!) if stretched (`P/E > 23.5` or frothy Mid/Small Cap).
+
+---
+
+## Mode D: Strategy Backtester & Monte Carlo Validator
+
+Read [backtest-playbook.md](./references/backtest-playbook.md) before running or interpreting backtests.
+
+### 1. Translate User Strategy -> JSON Spec & Run Backtest + Monte Carlo
+Convert the user's plain-English indicator rules into a JSON rule spec (or use `--preset` for `railway_line`, `rsi_trend_dip`, `ema_crossover`, `orb_vwap`) and run:
+```bash
+python scripts/backtest_engine.py --ticker RELIANCE.NS --interval 1d --period 3y --strategy-json '{"name":"RSI Dip","side":"LONG","entry_rules":[{"left":"RSI_14","op":"<","right":35},{"left":"Close","op":">","right":"SMA_200"}],"exit_rules":[],"stop_loss":{"type":"pct","value":3.0},"target":{"type":"rr","value":3.0}}'
+python scripts/backtest_engine.py --universe nifty50 --preset railway_line --interval 1d --period 3y --mc-runs 1000
+```
+- **Zero Look-Ahead:** Signals on completed bar `t` always execute at `Open[t+1]`, deducting NSE delivery (`0.15%`) or intraday (`0.06%`) round-trip costs + slippage.
+- **Data Caveat:** Daily/Weekly backtests span multi-year histories; `yfinance` `5m`/`15m` intraday backtests are capped at **60 days**—always state the exact tested date range.
+
+### 2. Mode D Required Output (Plain-English Summary + Tables)
+Explain the numbers in **simple, everyday English** so non-quants immediately understand:
+1. **Verdict Banner:** `PASS — EDGE CONFIRMED`, `MARGINAL / CONDITIONAL EDGE`, or `FAIL — AVOID`.
+2. **Historical Scoreboard:** Trades count, Win Rate (`%`), Profit Factor, Expectancy (`R`), Net Return (`%` after NSE fees), Max Drawdown (`%`).
+3. **Monte Carlo Reality Check (`1,000` runs):** **Probability of Profit (`P(Profit)`) vs. Probability of Loss (`P(Loss)`)**, Median Return, `P10..P90` range, `95%` Worst-Case Drawdown, and Risk of Ruin (`>= 20%` DD).
+4. **Walk-Forward & Best-Case Regimes:** Compare **Older 70% vs. Recent 30%** Out-of-Sample performance, and show the **Market Regime Breakdown** (`Bull > 200SMA`, `Bear < 200SMA`, `Trending ADX > 20`, `Sideways ADX <= 20`) highlighting which cases give `P(Profit) > P(Loss)`.

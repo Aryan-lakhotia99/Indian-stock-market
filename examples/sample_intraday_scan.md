@@ -1,19 +1,18 @@
-# NSE Intraday Scanner (nifty200, 5m)
+# 8-Layer NSE Intraday Leaderboard (nifty500)
 
-- Nifty 50 Regime: SIDEWAYS | Bar: 2026-12-04 15:25:00
-- Liquid stocks evaluated: 197 / 200 | Qualifying setups: 84
+- Session Clock: `10:00 IST` | Phase: `WINDOW_1_MORNING_PRIME` (Breakouts & pullbacks active)
+- NIFTY 50 Regime: `BULLISH` (`+0.34%` vs prev close, holding above VWAP & 20 EMA)
+- Liquid stocks evaluated: `185 / 500` | Min Score: `80/100` (`Tier A+ >= 90`, `Tier A 80–89`) | Sector Correlation Cap: `2 per sector`
 
-| Ticker | Bias | Setup | LTP | Entry | Stop_Loss | Target_1_2RR | Target_2_3RR | RVOL | Turnover_Cr | Qty |
-| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| PATANJALI.NS | SHORT | ORB Breakdown + Bearish Engulfing | 393.0 | 397.95 | 401.4 | 391.05 | 387.6 | 9.2 | 123.6 | 289 |
-| OFSS.NS | SHORT | ORB Breakdown + Bearish Marubozu | 9453.0 | 9395.3 | 9441.68 | 9302.54 | 9256.16 | 6.5 | 73.52 | 21 |
-| OIL.NS | SHORT | ORB Breakdown + Evening Star | 425.7 | 428.29 | 429.34 | 426.19 | 425.14 | 5.29 | 43.61 | 952 |
-| ICICIBANK.NS | LONG | ORB Breakout + Three White Soldiers | 1663.0 | 1664.83 | 1660.61 | 1673.27 | 1677.49 | 4.82 | 1688.26 | 236 |
-| AXISBANK.NS | LONG | ORB Breakout + Morning Star | 1443.0 | 1450.22 | 1444.37 | 1461.92 | 1467.77 | 3.93 | 1856.71 | 170 |
-| PREMIERENE.NS | SHORT | ORB Breakdown + Bearish Engulfing | 815.0 | 812.74 | 815.07 | 808.08 | 805.75 | 4.29 | 48.11 | 429 |
-| NYKAA.NS | SHORT | ORB Breakdown + Evening Star | 355.05 | 357.02 | 358.19 | 354.68 | 353.51 | 3.8 | 116.62 | 854 |
-| HAVELLS.NS | LONG | 15m ORB High Breakout (> VWAP) | 1125.5 | 1126.06 | 1125.22 | 1127.74 | 1128.58 | 8.38 | 41.61 | 444 |
-| SUPREMEIND.NS | SHORT | 15m ORB Low Breakdown (< VWAP) | 3146.3 | 3144.73 | 3146.98 | 3140.23 | 3137.98 | 7.75 | 88.67 | 158 |
-| GAIL.NS | LONG | 15m ORB High Breakout (> VWAP) | 192.28 | 192.38 | 192.22 | 192.7 | 192.86 | 4.71 | 193.94 | 2599 |
-| BHARATFORG.NS | SHORT | 15m ORB Low Breakdown (< VWAP) | 1804.0 | 1803.1 | 1804.43 | 1800.44 | 1799.11 | 4.58 | 174.31 | 277 |
-| ETERNAL.NS | SHORT | 15m ORB Low Breakdown (< VWAP) | 371.45 | 371.26 | 371.54 | 370.7 | 370.42 | 4.15 | 316.88 | 1346 |
+| Rank | Ticker | Sector | Tier | Score | Bias | LTP | Entry | Stop_Loss | Target_1 | Target_2 | Qty | Est_Fees | RS_Nifty | RVOL | Precision |
+| :---: | :--- | :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :--- |
+| 1 | GRAPHITE.NS | Capital Goods | Tier A+ | 91.5 | LONG | 841.25 | 842.00 | 830.38 | 859.43 | 871.05 | 64 | 62.10 | +3.85 | 2.66 | CLV(+0.82)+Expand(72%+2.7x)+VWAP/EMA9_Retest+MACD_Hist+OBV |
+| 2 | SUNPHARMA.NS | Healthcare | Tier A | 86.0 | LONG | 2110.00 | 2112.10 | 2094.50 | 2138.50 | 2156.10 | 42 | 103.85 | +1.29 | 3.33 | CLV(+0.74)+Expand(68%+3.3x)+MACD_Hist+OBV |
+| 3 | URBANCO.NS | Consumer Services | Tier A | 84.5 | LONG | 197.10 | 197.45 | 194.20 | 202.33 | 205.58 | 230 | 53.20 | +2.85 | 3.46 | CLV(+0.65)+VWAP/EMA9_Retest+MACD_Hist+OBV |
+| 4 | BSE.NS | Financial Services | Tier A | 82.0 | LONG | 4187.00 | 4190.00 | 4148.50 | 4252.25 | 4293.75 | 18 | 92.40 | +6.16 | 6.07 | CLV(+0.79)+Expand(71%+6.1x)+MACD_Hist+OBV |
+
+## Smart Exit Protocol Applied to All Qualifying Trades
+- **Breakeven Lock (`+1.0R`):** Trail Stop-Loss to entry cost + charges buffer immediately upon reaching `+1.0R`.
+- **Target 1 (`+1.5R`):** Book `50%` quantity and trail remaining `50%` below `5m 9-EMA` / `Supertrend(10, 2.5)`.
+- **Early Exhaustion Exit:** Exit manually on a `5m` candle closing firmly through `VWAP + 9-EMA` with rising volume, or `2` consecutive shrinking `MACD` histogram bars at `±2σ VWAP` / `RSI > 78`.
+- **Hard Square-Off:** Close all open `MIS` positions between **`15:05–15:10 IST`**.

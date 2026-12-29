@@ -1,6 +1,6 @@
 ---
 name: indian-stock-market
-description: Unified Indian Stock Market & Mutual Fund Analyst (NSE/BSE/AMFI). Combines 20-Point Fundamental Analysis with Classical Technical Analysis (Top-Down 50 DMA, ADX Regime Filter, Railway-Line 20/50/8 DMA, Patterns, OBV) and Institutional Smart Money Concepts (SMC: BOS, CHoCH, Inducement/IDM Sweeps, FVG Imbalance, Order Blocks, PDH/PDL) using a Free No-Broker Live NSE Hybrid. Supports: (1) Format 1 — Autonomous Live Stock Discovery across NSE stocks outputting a Unified Fundamental + Technical/SMC Table with exact Entry, Mechanical Stop-Loss, 1:3+ RR Targets, Trailing Exits, and 2% Risk Sizing; (2) Format 2 — Single-Stock Unified Audit telling you clearly whether to BUY, WAIT, or STOP/AVOID (and why), plus Named Big-Bank Targets; (3) Mode B — Fast Intraday 5m/15m Scanner & Trade Helper; (4) Mode C — Indian Mutual Fund Analyzer & Overlap Calculator.
+description: Unified Indian Stock Market & Mutual Fund Analyst (NSE/BSE/AMFI). Combines 20-Point Fundamental Analysis with Classical Technical Analysis (Top-Down 50 DMA, ADX Regime Filter, Railway-Line 20/50/8 DMA, Patterns, OBV) and Institutional Smart Money Concepts (SMC: BOS, CHoCH, Inducement/IDM Sweeps, FVG Imbalance, Order Blocks, PDH/PDL) using a Free No-Broker Live NSE Hybrid. Supports: (1) Format 1 — Autonomous Live Stock Discovery across NSE stocks outputting a Unified Fundamental + Technical/SMC Table with exact Entry, Mechanical Stop-Loss, 1:3+ RR Targets, Trailing Exits, and 2% Risk Sizing; (2) Format 2 — Single-Stock Unified Audit telling you clearly whether to BUY, WAIT, or STOP/AVOID (and why), plus Named Big-Bank Targets; (3) Mode B — Strict 8-Layer 100-Point Intraday Analysis, Session Clock & Smart Exit Engine (Flexible Multi-User Capacity); (4) Mode C — Indian Mutual Fund Analyzer & Overlap Calculator.
 ---
 
 # Indian Stock Market (Unified Fundamental + Technical/SMC, Intraday & Mutual Funds)
@@ -16,6 +16,7 @@ Route the user's request to one or more modes:
 - **Format 2 — Single-Stock Unified Audit (Fundamental + Technical/SMC):** Triggered when the user **names one or more stocks** asking for analysis, score, entry/exit timing, or whether to buy/hold/stop ("Should I buy ACE?", "Analyze TCS", "Is Lupin investable?", "When to enter/exit Neuland?").
 - **Mode B — Fast Intraday 5m/15m Scanner & Trade Helper:** Triggered by "intraday", "today", "scalp", "5m/15m", "which stocks are moving", or "should I buy `<TICKER>` intraday today".
 - **Mode C — Mutual Fund Analyzer & Overlap Advisor:** Triggered by "mutual fund", "MF", "SIP", "STP", "compare fund X and Y", "overlap", "diversify", or "expense ratio".
+- **Mode D — Indian IPO Intelligence & RHP Analyzer:** Triggered by "ipo", "upcoming ipo", "apply for ipo", "analyze [COMPANY] ipo", "anchor investors", or "grey market premium". Routes to `ipo_analyzer/IPO_SKILL.md`.
 - **Default:** If unspecified, run **Format 1 (Autonomous Unified Discovery)** and ask if they also want a **Mode B (Intraday Scan)** or **Mode C (Mutual Fund Check)**.
 
 ---
@@ -63,34 +64,38 @@ Always output the **New Unified Fundamental + Technical/SMC Table**:
 Followed by crisp per-stock execution blocks:
 - **Why Enter / Strengths:** Fundamental moat, FII/DII/MF buying, `PEG/MoS`, `ADX` trend alignment, `IDM` sweep / `OB` / `FVG` trigger.
 - **Why Wait or Stop / Risks:** Explicit reason if `WAIT` or `STOP/AVOID` (e.g., *"No IDM sweep yet"*, *"Bearish CHoCH"*, *"ADX < 20 sideways chop"*, *"Negative MoS"*, *"Stage 1 Fundamental fail"*).
+- **Non-Negotiable Swing Entry Gate (ZERO-OVERRIDE RULE):** Never recommend a swing `BUY` unless **all 5** pass: (1) `Stage 1 Fundamental PASS`, (2) `MoS > 0%` (never override negative MoS with brokerage targets), (3) `Price > 50 & 200 DMA`, (4) `ADX >= 20`, and (5) `OBV Rising` + `Non-Bearish SMC`. Any stock marked `WAIT / OVERVALUED`, `WAIT FOR TRIGGER`, or `STOP / AVOID` must never be suggested as an active buy.
 - **Money Management & Exit Rules:** Mechanical Stop-Loss, `1:3+` RR Target 1 & Target 2, `8 DMA` / `20 EMA` trailing stop, `50%` partial booking rule, `5-day` swing time stop, and `6%` monthly equity cap.
 
 ---
 
-## Mode B: Fast Intraday Scanner & Trade Decision Helper
+## Mode B: Strict 8-Layer NSE Intraday Analysis & Smart Exit Engine
 
-Read [intraday-playbook.md](./references/intraday-playbook.md) before issuing trade levels. This skill equips users to place manual intraday (`MIS`) trades cleanly—never claim to execute broker orders automatically.
+Read [intraday-playbook.md](./references/intraday-playbook.md) before issuing trade levels. Never recommend setups on VWAP + Volume + RSI alone—this engine equips users to execute manual `MIS` trades with strict clock discipline, institutional confluence, and early exhaustion exits.
 
-### 1. Run Python Intraday Scanner
-- **Scan All Qualifying NSE Stocks (Large, Mid & Small Caps — NOT restricted to Nifty 50):**
+### 1. Flexible Multi-User Capacity & Rank-First CLI Execution
+- **Scan Qualifying NSE Stocks (Rank-First Allocation, No Hardcoded 2-Trade Limit):**
   ```bash
-  python scripts/intraday_scan.py --universe nifty500 --interval 5m --capital 100000 --risk-pct 1.0
+  python scripts/intraday_scan.py --universe nifty500 --capital 100000 --risk-pct 0.75 --max-trades 0
   ```
-  - Scans all **500 Nifty 500 NSE stocks** by default (`--top 0` displays **all** qualifying setups, not a narrow Nifty 50 subset), filtering automatically for intraday tradability (`LTP >= ₹50`, session turnover `>= ₹2 Cr`).
-  - Pass `--universe all_nse` to scan **all ~2,200+ `EQ`-series NSE stocks** (automatically excluding `BE`/`BZ` trade-to-trade stocks), or `--also-15m` to cross-check `15m` alignment.
-- **Evaluate a Specific Stock ("Should I buy `<STOCK>` intraday today?"):**
+  - Respects whatever trade count the user asks for via `--max-trades N` (e.g., `1`, `3`, `5`). Defaults to `--max-trades 0`, returning the **Ranked Leaderboard** of all setups scoring **`>= 80/100`** (`Tier A+ [90–100]`, `Tier A [80–89]`), ranked strictly by **`(Confluence Score, |RS vs NIFTY|, Turnover ₹ Cr)`**.
+  - **Sector Correlation Guard:** Caps/flags max `2` stocks per NSE sector by default (`--max-per-sector 2`); auto-disabled when scanning a single sector via `--sector <NAME>`.
+  - **Adaptive Loss Guard (`--losses`):** If the user reports `>= 2` consecutive losses in the session, pass `--losses 2` to enforce **`Tier A+ (>= 90/100)` only** and advise a **15–20 minute cooldown pause**.
+  - **Zero-Force "No Trade" Rule:** If zero stocks clear hard vetoes and score floors, explicitly output **`NO QUALIFYING TRADE — STAY IN CASH`**.
+- **Single-Stock Audit ("Should I buy/sell `<STOCK>` intraday now?"):**
   ```bash
-  python scripts/intraday_scan.py --ticker RELIANCE.NS --interval 5m --capital 100000 --risk-pct 1.0
+  python scripts/intraday_scan.py --ticker RELIANCE.NS --capital 100000 --risk-pct 0.75
   ```
 
-### 2. Data Delay Verification Step
-Because `yfinance` intraday feeds can lag **15–30 minutes** during live NSE hours (`09:15–15:30 IST`):
-- Always check the latest candle timestamp reported by `intraday_scan.py`.
-- Remind the user to confirm the **live LTP** on their broker terminal before placing the trigger order, and never chase if price has already moved past 50% of the distance to Target 1.
+### 2. Strict NSE Session Clock (IST) & Data Delay Verification
+- Enforce IST time windows strictly: `09:15–09:30` Observation Only (`NO ENTRIES`), `09:30–11:15` Window 1 Morning Prime, `11:15–13:15` Midday Chop Blackout (`NO FRESH BREAKOUTS`), `13:15–14:30` Window 2 Afternoon Momentum, `14:30–15:05` Management Only, and **`15:05–15:10 IST` Hard Square-Off**.
+- `yfinance` 5m feeds can lag **15–30 minutes** during live NSE hours (`nseindia.com` live LTP is queried automatically in single-stock audit). Always instruct the user to confirm live LTP on their broker terminal before placing SL-Limit entries and never chase if price already moved `> 0.5R` past trigger.
 
-### 3. Mode B Required Output
-- **Market Scan Table:** `Rank | Ticker | Timeframe | Setup & Pattern | Bias (Long/Short) | Trigger Entry (₹) | Stop-Loss (₹) | Target 1 (1:2 R:R) | Target 2 (1:3 R:R) | RVOL & VWAP | Qty (1% Risk)`
-- **Single-Stock Check:** Clear **BUY (LONG) / SELL (SHORT) / AVOID (NO TRADE)** decision, VWAP & 15m ORB context, exact Entry, SL, Target 1/2, Share Quantity for user's capital (`1%` risk default), and invalidation/chop warnings (`12:00–13:15 IST` lunch lull, mandatory `15:12 IST` square-off).
+### 3. 100-Point, 8-Layer Confluence & Required Mode B Output
+Every trade must clear all **Hard Vetoes** (`ADX < 18`, `Daily ATR burn > 65%`, `VWAP > ±2σ`, `5m RSI > 75 Long / < 25 Short`, and **minimum 2/4 Layer 8 Precision Entry confirmations**: `CLV >= ±0.50`, Expansion Body + `RVOL >= 1.5x`, `VWAP/9EMA` Retest/Pattern, `MACD Hist + OBV`) across:
+1. Macro/Sector/15m MTF (`15`) | 2. RS vs NIFTY & Absorption (`15`) | 3. ORB/PDH/CPR Width/BOS & `>= 1:2` Runway (`15`) | 4. `ADX`/`±DI`, Daily ATR Guard & BB-KC Squeeze (`15`) | 5. VWAP `±1σ/2σ` & `dPOC` (`10`) | 6. 9/20/50 EMA Ribbon & Volume Retest (`10`) | 7. RSI Reset (`10`) | 8. Precision Trigger (`10`).
+- **Leaderboard Output:** `Rank | Ticker | Tier | Score (/100) | Bias | LTP | Entry | Stop-Loss (Anti-Sweep) | BE Lock (+1R) | Target 1 (+1.5R) | Target 2 (+2.5R) | Qty (MIS Fees) | RS% | Precision Triggers | Smart Exit Plan`
+- **No-Trade Fallback:** Explicitly output **`NO QUALIFYING TRADE — STAY IN CASH`** with near-miss veto diagnostics whenever nothing qualifies.
 
 ---
 

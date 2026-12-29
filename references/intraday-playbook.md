@@ -1,65 +1,82 @@
-# Intraday Strategy & Risk Playbook (Mode B)
+# Intraday Analysis, 8-Layer Confluence & Smart Exit Playbook (Mode B)
 
-Designed for **fast market scanning** and **single-stock intraday Go/Avoid decisions** so the user can place manual `MIS` trades with exact risk parameters.
-
----
-
-## 1. Broad NSE Universe & Intraday Tradability Filters
-- **Never limit scans to Nifty 50 alone:** Default to **`nifty500`** (500 NSE stocks spanning Large, Mid, and Small Caps) or **`all_nse`** (all `EQ`-series NSE stocks from `EQUITY_L.csv`, automatically excluding `BE`/`BZ` Trade-to-Trade stocks where intraday MIS is barred).
-- **Show ALL Qualifying Stocks:** Use `--top 0` (the default) so every stock that passes strict liquidity & setup rules is surfaced, ranked by conviction and RVOL.
-- **Intraday Liquidity Gate ("Good for Intraday"):** Filter out penny stocks (`LTP < ₹50`) and illiquid tickers (`session turnover < ₹2.0 Cr`), avoiding wide bid-ask spreads and fake wick traps.
-- **Important Data Caveat:** Public `yfinance` `5m`/`15m` feeds can lag by **15–30 minutes** during active NSE hours (`09:15–15:30 IST`). Always tell the user to verify the **live LTP** on their broker terminal before placing the trigger order.
+Designed for **deterministic NSE intraday analysis** across user-defined universes (`nifty50` .. `nifty500` or `all_nse` `EQ`-series), replacing loose VWAP/Volume/RSI triggers with a strict **100-point, 8-layer confluence model**, **hard vetoes**, and **precision candle-level entry & exhaustion exits** so users can execute manual `MIS` trades with higher probability and tighter drawdown.
 
 ---
 
-## 2. The 4-Confluence Intraday Stack
+## 1. Flexible Multi-User Capacity & Portfolio Hygiene
 
-Never recommend a raw candlestick pattern in isolation. High-conviction setups align across 4 factors on **completed** candles:
-
-1. **Anchored Intraday VWAP (Resets daily at 09:15 IST):**
-   $$\text{VWAP} = \frac{\sum (\frac{H+L+C}{3} \times \text{Volume})}{\sum \text{Volume}}$$
-   - **Longs:** Price trading `> VWAP` (or reclaiming VWAP with `RVOL >= 1.5x`).
-   - **Shorts:** Price trading `< VWAP` (or rejecting VWAP with `RVOL >= 1.5x`).
-
-2. **15-Minute Opening Range Breakout (ORB) & Structure:**
-   - $\text{ORB}_{\text{High}}$ and $\text{ORB}_{\text{Low}}$ = High/Low of `09:15–09:30 IST` (first three `5m` candles).
-   - Also track Previous Day High (`PDH`), Previous Day Low (`PDL`), and `20-EMA`.
-   - **Breakout Setup:** Completed `5m`/`15m` bar closes decisively outside $\text{ORB}_{\text{High}}$ / $\text{ORB}_{\text{Low}}$ (or `PDH`/`PDL`).
-   - **Pullback Reversal Setup:** High-RVOL mover pulls back on lower volume to rising `VWAP` or `20-EMA` and prints a reversal candle.
-
-3. **Relative Volume (RVOL) & ATR Expansion ("Stocks in Play"):**
-   - $\text{RVOL} = \text{Signal Candle Volume} / \text{20-Bar SMA Volume}$.
-   - Minimum filter: `RVOL >= 1.3x` (Breakouts require `>= 1.8x`; ideal `>= 2.0x`).
-   - Day range / `14-period ATR` ensures actual price velocity.
-
-4. **Exact Completed Candlestick Patterns:**
-   - **Bullish (Longs):**
-     - *Bullish Engulfing:* Prior red candle, current green candle body completely engulfs prior body AND `Green Body >= 2 × Red Body`.
-     - *Bullish Marubozu Breakout:* Long green body (`>= 75%` of candle range), minimal upper wick, closing near high on `RVOL >= 1.8x`.
-     - *Hammer:* Small upper body, lower wick `>= 2 × Body`, minimal upper wick, after a short intraday dip onto VWAP/support.
-     - *Dragonfly Doji:* Tiny body (`<= 10%` of range) near high, long lower shadow (`>= 60%` of range) at intraday support.
-     - *Morning Star:* Long red → small indecision body → long green closing above midpoint of candle 1.
-     - *Three White Soldiers:* 3 consecutive strong green candles closing progressively higher.
-   - **Bearish (Shorts):**
-     - *Bearish Engulfing:* Prior green candle, large red candle body completely engulfing prior body.
-     - *Bearish Marubozu Breakdown:* Long red body (`>= 75%` of range) breaking support/ORB Low on `RVOL >= 1.8x`.
-     - *Shooting Star:* Small lower body, upper wick `>= 2 × Body`, minimal lower wick, rejecting resistance/PDH/ORB High.
-     - *Evening Star:* Long green → small upper-gapped body → long red closing deep into candle 1.
-     - *Three Black Crows:* 3 consecutive strong red candles closing progressively lower.
+* **Dynamic Trade Count (`--max-trades`):**
+  * Never hardcode a 2-trade limit. Respect whatever count the user specifies (`--max-trades 1`, `3`, `5`, etc.).
+  * When unspecified (`--max-trades 0`), display the full **Ranked Leaderboard** of all setups scoring **`>= 80/100`**, grouped into **Tier A+ (`90–100`)** and **Tier A (`80–89`)**.
+* **Rank-First Allocation (Never First-Come, First-Served):**
+  * Rank all passing setups by **`(Confluence Score, |Relative Strength vs NIFTY 50|, Session Turnover ₹ Cr)`** before issuing calls.
+* **Sector Correlation Guard (`--max-per-sector 2`):**
+  * By default, cap/flag correlated exposure at **max 2 stocks per NSE sector** so users do not stack identical macro risk—automatically bypassed when `--sector <NAME>` is explicitly requested.
+* **Adaptive Risk & MIS Cost-Aware Sizing (`--capital`, `--risk-pct`, `--losses`):**
+  * Default risk: `0.5%–1.0%` of capital (`0.75%` CLI default), bounded by `5x` MIS leverage, deducting NSE MIS charges (`min(₹20, 0.03%)` per leg or `--flat-brokerage`, STT `0.025%` sell, exchange `0.00297%`, SEBI `0.0001%`, stamp `0.003%` buy, GST `18%`).
+  * Flag high fee drag when charges exceed `25%` of `1R` expected profit.
+  * **Consecutive-Loss Guard (`--losses >= 2`):** Automatically raise the entry floor to **`90/100 (Tier A+ Only)`** and advise a **15–20 minute pause** to eliminate revenge trading.
+* **"No Trade" Default:**
+  * If zero tickers clear all hard vetoes and the score floor (or during blocked session windows), explicitly output **`NO QUALIFYING TRADE — STAY IN CASH`**.
 
 ---
 
-## 3. Trade Levels & Position Sizing Rules
+## 2. Strict NSE Session Clock (IST)
 
-- **Trigger Entry:** Signal Candle High `+ 0.05%` buffer (Longs) or Signal Candle Low `- 0.05%` buffer (Shorts) — enter via **SL-Limit / Limit** trigger so price confirms direction.
-- **Stop-Loss (SL):** Signal Pattern Low `- 0.15 × ATR` (Longs) or Pattern High `+ 0.15 × ATR` (Shorts). Never widen an intraday SL.
-- **Targets:**
-  - **Target 1 (`1:2 R:R`):** $\text{Entry} \pm 2 \times |\text{Entry} - \text{SL}|$ (book 50% & shift SL to cost).
-  - **Target 2 (`1:3 R:R`):** $\text{Entry} \pm 3 \times |\text{Entry} - \text{SL}|$ (or trail via `9-EMA` / `VWAP`).
-- **Position Size Formula (1% Max Risk Discipline):**
-  $$\text{Quantity} = \left\lfloor \frac{\text{Capital} \times \text{Risk\%}}{|\text{Entry} - \text{Stop Loss}|} \right\rfloor$$
-- **Time-of-Day Discipline (IST):**
-  - **Best Trading Windows:** `09:30–11:30 IST` & `13:30–15:00 IST`.
-  - **Caution Window:** `12:00–13:15 IST` (low-volume chop; avoid marginal signals).
-  - **Hard Exit:** Square off all intraday (`MIS`) trades by `15:10–15:15 IST`.
-  - **Daily Risk Cap:** Stop trading for the day if realized losses reach `2%` of capital or after 3 consecutive stop-outs.
+| IST Window | Phase | Execution Rule |
+| :--- | :--- | :--- |
+| **`09:15 – 09:30`** | **Observation & Mapping** | **NO ENTRIES ALLOWED.** Record `15m ORB High/Low`, `PDH/PDL`, `Daily CPR Width`, and rank `RS` watchlist. |
+| **`09:30 – 11:15`** | **Window 1: Morning Prime** | Primary institutional volume window; breakouts and controlled pullbacks active. |
+| **`11:15 – 13:15`** | **Midday Chop Blackout** | **NO FRESH BREAKOUT ENTRIES.** Trail open trades or run strictly gated `Tier A+` pullbacks only (`--allow-midday-pullbacks`). |
+| **`13:15 – 14:30`** | **Window 2: Afternoon Momentum** | Secondary entry window (European open / institutional repositioning) for breakouts & continuations. |
+| **`14:30 – 15:05`** | **Management Only** | **NO NEW ENTRIES.** Tighten trailing stops on open positions. |
+| **`15:05 – 15:10`** | **Hard Square-Off** | Mandatory manual exit of all `MIS` positions before broker auto-square-off charges. |
+
+---
+
+## 3. 100-Point, 8-Layer Confluence Engine (Inverted Cleanly for Shorts)
+
+Every setup must pass all **Hard Vetoes** and score **`>= 80/100`** (`>= 90/100` after consecutive losses):
+
+1. **Layer 1 — Top-Down Macro & Sector Alignment (`15 pts`):**
+   * NIFTY 50 (`^NSEI`) aligned vs. intraday VWAP, `20 EMA`, and 5m swing structure (`6 pts`).
+   * Corresponding NIFTY Sector Index (`^NSEBANK`, `^CNXIT`, `^CNXPHARMA`, `^CNXMETAL`, `^CNXAUTO`, `^CNXENERGY`, `^CNXFMCG`, `^CNXREALTY`) confirms same bias (`4 pts`).
+   * 15-minute Multi-Timeframe (`MTF`) price aligned with 15m `20 EMA` and VWAP (`5 pts`).
+2. **Layer 2 — Cross-Sectional Relative Strength (`15 pts`):**
+   * Stock session % return vs. NIFTY 50 % return (`8 pts`).
+   * **Institutional Absorption (`7 pts`):** During minor NIFTY pullbacks (for longs) or bounces (for shorts), stock holds flat or prints shallower dips / higher lows.
+3. **Layer 3 — Market Structure, Key Levels, CPR & Runway (`15 pts`):**
+   * Clean break/hold beyond `15m ORB High/Low`, `PDH/PDL`, or `PDC` (`5 pts`).
+   * **CPR Width Filter (`4 pts`):** $\text{CPR\%} = \frac{|TC - BC|}{\text{Pivot}} \times 100$. Narrow CPR (`< 0.30%`) earns max trend weight; Wide CPR (`> 0.60%`) carries chop penalty (`-5 pts` on un-retested breakouts).
+   * **5m BOS + Minimum `1:2` Runway (`6 pts`):** Break of 5m structure with unobstructed room before `R1/R2/PDH` (or `S1/S2/PDL`).
+4. **Layer 4 — Trend Strength, Daily ATR Guard & Squeeze (`15 pts`):**
+   * 5m `ADX(14) >= 20` & rising with `+DI / -DI` alignment (`8 pts`). **Hard Veto if `ADX < 18`.**
+   * **Daily ATR Exhaustion Guard (`4 pts`):** Compute `(Day High - Day Low) / 14D Daily ATR`. **Hard Veto if `> 65%` consumed before entry.**
+   * **BB-Keltner Squeeze Release (`3 pts`):** Bonus when releasing out of `BB(20, 2.0)` inside `KC(20, 1.5×ATR)`.
+5. **Layer 5 — Institutional Value & Mean-Reversion Guard (`10 pts`):**
+   * Intraday `VWAP ±1σ, ±2σ` bands (`6 pts`): ideal zone between VWAP and `±1σ`. **Hard Veto if stretched beyond `±2.0σ` VWAP.**
+   * **Developing POC Proxy (`4 pts`):** Price holding above developing session Point of Control (Long) or below `dPOC` (Short).
+6. **Layer 6 — Pullback Execution & Volume Dynamics (`10 pts`):**
+   * 5m EMA Ribbon aligned (`9 > 20 > 50` Long; `9 < 20 < 50` Short; `4 pts`).
+   * Controlled retest of `9 EMA`, `VWAP`, or breakout level on contracting pullback volume followed by **`RVOL >= 1.5x`** (`6 pts`).
+7. **Layer 7 — Momentum & Overheat Check (`10 pts`):**
+   * 5m `RSI(14)`: **Hard Veto if `> 75` (Long) or `< 25` (Short).** Peak score in **`45–60` reset-and-curl** zone (Long) / `40–55` (Short).
+8. **Layer 8 — Precision Entry Trigger Signal (`10 pts` | Minimum `2 of 4` Required):**
+   * **`CLV` Candle Pressure:** $\text{CLV} = \frac{(C - L) - (H - C)}{H - L} \ge +0.50$ with green close (Long) or $\le -0.50$ red close (Short).
+   * **Expansion Body + Volume:** Candle body `>= 55%` of range AND `RVOL >= 1.5x`.
+   * **Retest & Reclaim / Pattern:** Exact `VWAP` / `9 EMA` / `ORB` retest reclaim or valid directional candlestick pattern.
+   * **MACD Histogram + OBV Confirmation:** `MACD(12,26,9)` histogram expanding in trade direction aligned with `OBV`.
+
+---
+
+## 4. Precision Entry & Smart Exit Engine
+
+* **Trigger Entry:** Next candle open / SL-Limit above signal High `+0.05%` (Long) or below signal Low `-0.05%` (Short). Never chase if price already ran `> 0.5R` past trigger.
+* **Anti-Sweep Stop-Loss:** Structural swing extreme `± 0.25 × ATR`, automatically nudged past obvious psychological round numbers (e.g. `800`, `1000`).
+* **Smart Exit Protocol:**
+  1. **Breakeven Lock (`+1.0R`):** Shift SL to entry cost + charges once price hits `+1.0R`.
+  2. **Target 1 (`+1.5R`):** Book 50% size (or trim at `PDH/R1/+2σ VWAP`).
+  3. **Dynamic Runner Trail (`+2.5R`):** Trail remaining position below 5m `9 EMA` or `Supertrend(10, 2.5)`.
+  4. **Early Exhaustion Exit:** Exit immediately on a 5m close back through `VWAP + 9 EMA` on rising volume, extreme opposite `CLV` bar at `±2σ VWAP` / `> 80% Daily ATR`, or two consecutive contracting MACD histogram bars above `RSI 78` (`< 22` Short).
+  5. **Hard Time Exit:** Square off all MIS positions between **`15:05–15:10 IST`**.

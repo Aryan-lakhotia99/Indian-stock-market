@@ -38,12 +38,12 @@ flowchart TD
     R -->|"Fundamental-Only (Nifty 500 / Stock)"| F["scripts/fundamental_scan.py (20-Pt Scorecard)"]
     R -->|"Technical-Only (Nifty 500 / Stock)"| T["scripts/tech_smc_scan.py --tech-only (10-Pt Tech+SMC)"]
     R -->|"Unified Both (Format 1 & Format 2)"| U2["scripts/tech_smc_scan.py (30-Pt Unified + Live NSE Hybrid)"]
-    R -->|"Intraday 5m/15m"| B["scripts/intraday_scan.py (VWAP + 15m ORB + RVOL)"]
+    R -->|"Intraday 5m/15m"| B["scripts/intraday_scan.py (8-Layer 100-Pt Engine & Session Clock)"]
     R -->|"Mutual Fund / Overlap"| C["scripts/mf_analyzer.py (AMFI Rolling CAGR/Alpha + Overlap %)"]
 
     F & U2 --> O1["Score /20 or /30, PEG, Fair Price, MoS%, Verified Bank Targets"]
     T & U2 --> O2["ADX, Railway-Line, BOS/CHoCH/IDM/OB/FVG, Entry, SL, 1:3 RR, 8-DMA Trail, 2% Risk Qty"]
-    B --> O3["GO/AVOID, Trigger Entry, SL, 1:2 & 1:3 Targets, 1% Risk Qty"]
+    B --> O3["Tier A+/A (/100) or Stay in Cash, Anti-Sweep SL, +1R BE Lock, T1/T2, MIS Fee Qty"]
     C --> O4["Direct TER, Rolling Beat %, Overlap Verdict, Core-Satellite SIP/STP"]
 ```
 
@@ -150,13 +150,13 @@ Copy this folder to your agent's skill directory:
 
 ---
 
-## Mode B: Broad-NSE Intraday Scanner & Trade Helper
+## Mode B: 8-Layer Intraday Analysis, Session Clock & Smart Exit Engine
 
 Full rubric: [references/intraday-playbook.md](./references/intraday-playbook.md)
 
-- **Broad Universe:** Defaults to **`nifty500`** (`500` Large/Mid/Small Cap NSE stocks) with **`--universe all_nse`** scanning **`2,200+` `EQ`-series NSE stocks** (excluding `BE`/`BZ` trade-to-trade stocks). Uses `--top 0` by default to show **all** qualifying intraday setups.
-- **Tradability Guardrails:** Filters out `LTP < ₹50` and `session turnover < ₹2.0 Cr`.
-- **4-Confluence Strategy:** Anchored Intraday `VWAP`, `15m ORB` + `PDH/PDL` + `20-EMA`, `RVOL >= 1.2x`, and Candlestick patterns (`1%` risk sizing, `1:2` & `1:3` R:R).
+- **Flexible Multi-User Capacity & Hygiene:** Supports any requested `--max-trades` count (default `0` = full Ranked Leaderboard of all setups scoring `>= 80/100`: **Tier A+ [90–100]** and **Tier A [80–89]**), rank-first allocation by `(Score, |RS|, Turnover)`, configurable `--max-per-sector 2` correlation guard, `--losses` consecutive-loss tightening (`>= 2` → Tier A+ `90+` only), and an explicit **`NO QUALIFYING TRADE — STAY IN CASH`** default.
+- **Strict IST Session Clock:** `09:15–09:30` Observation Only, `09:30–11:15` Morning Prime, `11:15–13:15` Midday Chop Blackout, `13:15–14:30` Afternoon Momentum, `14:30–15:05` Management Only, `15:05–15:10` Hard Square-Off.
+- **100-Point 8-Layer Confluence + Precision Triggers & Smart Exits:** Combines Macro/Sector/15m MTF (`15`), Relative Strength & Institutional Absorption (`15`), Key Levels/CPR Width/BOS & Runway (`15`), `ADX`/Daily ATR Exhaustion Guard (`<= 65%`)/BB-KC Squeeze (`15`), VWAP `±1σ/2σ` & `dPOC` (`10`), 9/20/50 EMA Ribbon & Volume Retest (`10`), RSI Overheat Guard (`10`), and 2-of-4 Precision Entry Confirmations (`CLV`, Expansion+RVOL, Retest/Pattern, `MACD Hist + OBV`; `10 pts`) with anti-sweep SL, `+1R` breakeven lock, `1.5R`/`2.5R` targets, and early exhaustion exits.
 
 ---
 
@@ -200,11 +200,14 @@ python scripts/fundamental_scan.py --ticker LUPIN --industry-pe 32.0 --sales-5y 
 
 ### Intraday Scanner (`scripts/intraday_scan.py`)
 ```bash
-# Scan all 500 Nifty 500 stocks on 5m/15m
-python scripts/intraday_scan.py --universe nifty500 --interval 5m --capital 100000 --risk-pct 1.0
+# Ranked Leaderboard of all setups >= 80/100 across Nifty 500
+python scripts/intraday_scan.py --universe nifty500 --capital 100000 --risk-pct 0.75 --max-trades 0
 
-# Scan ALL ~2,200+ EQ-series NSE stocks & save CSV
-python scripts/intraday_scan.py --universe all_nse --interval 5m --also-15m --out reports/intraday.csv
+# Top 3 setups in a specific sector with 2-loss adaptive Tier A+ guard
+python scripts/intraday_scan.py --universe nifty500 --sector Pharma --max-trades 3 --losses 2 --out reports/intraday.md
+
+# Single-stock 8-layer audit with live NSE quote check
+python scripts/intraday_scan.py --ticker GRAPHITE --capital 50000 --risk-pct 1.0
 ```
 
 ### Mutual Fund Analyzer & Overlap (`scripts/mf_analyzer.py`)

@@ -10,6 +10,8 @@ import pandas as pd
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "scripts"))
 
+from datetime import time as dt_time
+
 from common import (
     analyze_tech_smc,
     compute_adx,
@@ -21,7 +23,14 @@ from common import (
     safe_cagr,
 )
 from fundamental_scan import compute_scorecard
-from intraday_scan import compute_session_vwap, evaluate_intraday_df
+from intraday_scan import (
+    allocate_ranked_setups,
+    calculate_nse_mis_charges,
+    compute_daily_cpr_and_pivots,
+    compute_session_vwap,
+    evaluate_intraday_df,
+    evaluate_session_clock,
+)
 from mf_analyzer import calculate_portfolio_overlap, compute_max_drawdown, compute_rolling_returns
 
 
@@ -75,36 +84,142 @@ class SkillMathTests(unittest.TestCase):
         self.assertGreaterEqual(res["stage2_score"], 9.5)
         self.assertGreaterEqual(res["total_score"], 19.5)
 
-    def test_bullish_engulfing_and_intraday_eval(self):
-        dates = pd.date_range("2026-12-04 09:15", periods=25, freq="5min", tz="Asia/Kolkata")
-        opens = np.full(25, 100.0)
-        highs = np.full(25, 101.0)
-        lows = np.full(25, 99.5)
-        closes = np.full(25, 100.2)
-        vols = np.full(25, 10000.0)
+    def test_intraday_session_clock_gates(self):
+        obs = evaluate_session_clock(dt_time(9, 20))
+        self.assertEqual(obs["phase"], "OBSERVATION_AND_MAPPING")
+        self.assertFalse(obs["entries_allowed"])
 
-        opens[23], highs[23], lows[23], closes[23] = 102.0, 102.2, 101.0, 101.2
-        opens[24], highs[24], lows[24], closes[24], vols[24] = 101.0, 104.0, 100.8, 103.8, 25000.0
+        w1 = evaluate_session_clock(dt_time(10, 0))
+        self.assertEqual(w1["phase"], "WINDOW_1_MORNING_PRIME")
+        self.assertTrue(w1["entries_allowed"])
+        self.assertTrue(w1["breakouts_allowed"])
+
+        chop = evaluate_session_clock(dt_time(12, 0))
+        self.assertEqual(chop["phase"], "MIDDAY_CHOP_BLACKOUT")
+        self.assertFalse(chop["entries_allowed"])
+        self.assertFalse(chop["breakouts_allowed"])
+
+        w2 = evaluate_session_clock(dt_time(13, 45))
+        self.assertEqual(w2["phase"], "WINDOW_2_AFTERNOON_MOMENTUM")
+        self.assertTrue(w2["entries_allowed"])
+
+        mgmt = evaluate_session_clock(dt_time(14, 45))
+        self.assertEqual(mgmt["phase"], "MANAGEMENT_ONLY")
+        self.assertFalse(mgmt["entries_allowed"])
+
+        sq = evaluate_session_clock(dt_time(15, 8))
+        self.assertEqual(sq["phase"], "HARD_SQUARE_OFF")
+        self.assertFalse(sq["entries_allowed"])
+        self.assertTrue(sq["square_off_now"])
+
+    def test_intraday_8layer_confluence_and_hard_vetoes(self):
+        # Build prior-day + current-day 5m data with clean pullback-to-EMA9/VWAP (healthy RSI reset) & expansion
+        d_prev = pd.date_range("2026-12-17 09:15", periods=75, freq="5min", tz="Asia/Kolkata")
+        d_curr = pd.date_range("2026-12-18 09:15", periods=16, freq="5min", tz="Asia/Kolkata")
+        dates = d_prev.append(d_curr)
+
+        n_prev = len(d_prev)
+        prev_c = 500.0 + 1.2 * np.sin(np.linspace(0, 6 * np.pi, n_prev))
+        prev_c[-10:] = np.linspace(499.0, 500.0, 10)
+        # Morning advance to 505, multi-bar pullback cooling RSI to ~55 near VWAP/EMA9, then controlled expansion close 504.4
+        curr_c = np.array([
+            501.0, 502.5, 504.2, 505.0, 504.6, 504.1, 503.6, 503.0,
+            502.5, 502.1, 501.8, 501.9, 502.2, 502.6, 503.0, 504.4,
+        ])
+        closes = np.concatenate([prev_c, curr_c])
+        curr_o = np.array([
+            500.1, 501.0, 502.5, 504.2, 505.0, 504.6, 504.1, 503.6,
+            503.0, 502.5, 502.1, 501.8, 501.9, 502.2, 502.6, 503.1,
+        ])
+        opens = np.concatenate([prev_c - 0.15, curr_o])
+        highs = np.maximum(opens, closes) + 0.35
+        lows = np.minimum(opens, closes) - 0.35
+        # Keep 09:15 opening bar vol=0 to verify ORB isn't accidentally dropped, and dip low to ~EMA9/VWAP before surge
+        vols = np.full(len(dates), 25000.0)
+        vols[n_prev] = 0.0
+        vols[n_prev + 4 : n_prev + 15] = 14000.0  # contracting pullback volume
+        vols[-1] = 85000.0                         # RVOL expansion trigger bar
+        lows[n_prev] = 499.0                       # 09:15 true ORB low
+        highs[-1] = 504.45                         # strong CLV near high (controlled z_vwap <= 1.5)
 
         df = pd.DataFrame({"Open": opens, "High": highs, "Low": lows, "Close": closes, "Volume": vols}, index=dates)
-        pats = detect_candlestick_patterns(df, lookback=2, require_volume=True, min_vol_ratio=1.2)
-        self.assertTrue(any(p["pattern"] == "Bullish Engulfing" and p["bias"] == "LONG" for p in pats))
+
+        # Prior daily history with narrow CPR (<0.3%), cleared PDH (502.5) & open runway to R2 (509.5)
+        d_idx = pd.date_range("2026-11-25", periods=16, freq="B", tz="Asia/Kolkata")
+        daily_df = pd.DataFrame({
+            "Open": np.full(16, 490.0),
+            "High": np.full(16, 502.5),
+            "Low": np.full(16, 488.5),
+            "Close": np.full(16, 495.5),
+            "Volume": np.full(16, 1500000.0),
+        }, index=d_idx)
+
+        nifty_ctx = {
+            "symbol": "^NSEI", "bias": "LONG", "regime": "BULLISH",
+            "day_chg_pct": 0.25, "recent_returns": [-0.001, -0.0008, 0.001, 0.0012],
+        }
+        clock_ctx = evaluate_session_clock(dt_time(10, 30))
 
         vwap = compute_session_vwap(df)
-        self.assertGreater(float(vwap.iloc[-1]), 100.0)
+        self.assertGreater(float(vwap.iloc[-1]), 500.0)
+        cpr = compute_daily_cpr_and_pivots(502.5, 488.5, 495.5)
+        self.assertLess(cpr["cpr_width_pct"], 0.3)
 
-        res = evaluate_intraday_df("TEST.NS", df, interval="5m", capital=100000.0, risk_pct=1.0, min_rvol=1.2)
+        res = evaluate_intraday_df(
+            "TEST.NS", df, capital=100000.0, risk_pct=1.0,
+            daily_df=daily_df, nifty_ctx=nifty_ctx, sector_ctx=nifty_ctx, clock_ctx=clock_ctx,
+            min_score=80.0,
+        )
         self.assertIsNotNone(res)
+        self.assertEqual(res["orb_low"], 499.0)  # Verify 09:15 bar preserved!
+        self.assertGreaterEqual(res["score"], 80.0)
+        self.assertTrue(res["qualified"])
         self.assertEqual(res["bias"], "LONG")
-        self.assertGreater(res["target_1_2rr"], res["entry"])
+        self.assertGreaterEqual(len(res["precision_triggers"]), 2)
+        self.assertGreater(res["target_1"], res["entry"])
+        self.assertGreater(res["be_trigger_1r"], res["entry"])
         self.assertGreater(res["entry"], res["stop_loss"])
         self.assertGreater(res["suggested_qty"], 0)
+        self.assertGreater(res["est_charges_rs"], 0.0)
 
-        # Illiquid turnover / penny stock gate should filter out sub-min_price or thin tickers
+        # Daily ATR exhaustion veto (> 65%)
+        tiny_atr_daily = daily_df.copy()
+        tiny_atr_daily["High"] = tiny_atr_daily["Open"] + 2.0
+        tiny_atr_daily["Low"] = tiny_atr_daily["Open"]
+        res_exhausted = evaluate_intraday_df(
+            "EXH.NS", df, daily_df=tiny_atr_daily, nifty_ctx=nifty_ctx, clock_ctx=clock_ctx,
+        )
+        self.assertFalse(res_exhausted["qualified"])
+        self.assertTrue(any("exhausted" in v.lower() for v in res_exhausted["vetoes"]))
+
+        # Illiquid turnover / penny stock gate
         low_liq = df.copy()
         low_liq["Volume"] = 100.0
         self.assertIsNone(evaluate_intraday_df("ILLIQ.NS", low_liq, min_price=50.0, min_turnover_cr=2.0))
-        self.assertIsNone(evaluate_intraday_df("PENNY.NS", df, min_price=500.0, min_turnover_cr=2.0))
+        self.assertIsNone(evaluate_intraday_df("PENNY.NS", df, min_price=600.0, min_turnover_cr=2.0))
+
+    def test_intraday_rank_allocation_sector_guard_and_mis_charges(self):
+        mock = [
+            {"ticker": "A.NS", "sector": "Financial Services", "qualified": True, "score": 82.0, "rs_vs_nifty": 1.0, "turnover_cr": 50.0},
+            {"ticker": "B.NS", "sector": "Financial Services", "qualified": True, "score": 94.0, "rs_vs_nifty": 2.5, "turnover_cr": 120.0},
+            {"ticker": "C.NS", "sector": "Financial Services", "qualified": True, "score": 88.0, "rs_vs_nifty": 1.8, "turnover_cr": 80.0},
+            {"ticker": "D.NS", "sector": "Healthcare", "qualified": True, "score": 91.0, "rs_vs_nifty": 2.1, "turnover_cr": 90.0},
+            {"ticker": "E.NS", "sector": "Metals", "qualified": False, "score": 65.0, "rs_vs_nifty": 0.4, "turnover_cr": 30.0},
+        ]
+        # Dynamic max_trades=0 returns all qualifying sorted rank-first, capped at 2 per sector
+        selected, skipped = allocate_ranked_setups(mock, max_trades=0, max_per_sector=2)
+        self.assertEqual([s["ticker"] for s in selected], ["B.NS", "D.NS", "C.NS"])
+        self.assertEqual([s["ticker"] for s in skipped], ["A.NS"])
+
+        # Dynamic max_trades=2 respects user capacity request
+        top2, _ = allocate_ranked_setups(mock, max_trades=2, max_per_sector=2)
+        self.assertEqual([s["ticker"] for s in top2], ["B.NS", "D.NS"])
+
+        # Realistic NSE MIS cost math: 0.03%-capped vs flat Rs 20/order
+        ch_pct = calculate_nse_mis_charges(1000.0, 1020.0, 10, "LONG", flat_brokerage=0.0)
+        ch_flat = calculate_nse_mis_charges(1000.0, 1020.0, 10, "LONG", flat_brokerage=20.0)
+        self.assertGreater(ch_pct, 5.0)
+        self.assertGreater(ch_flat, ch_pct + 30.0)
 
     def test_mf_overlap_and_rolling_returns(self):
         holdings = {
@@ -169,6 +284,41 @@ class SkillMathTests(unittest.TestCase):
         self.assertGreater(res["target_1_3rr"], res["entry"])
         self.assertGreater(res["entry"], res["stop_loss"])
         self.assertGreater(res["qty"], 0)
+
+    def test_swing_buy_guardrails_block_chop_below_200dma_and_falling_obv(self):
+        idx = pd.date_range("2026-06-01", periods=90, freq="B")
+        # 1) Falling OBV: uptrend in price but zero/negative volume on up days, high volume on a tiny dip
+        base = np.linspace(100.0, 145.0, 90)
+        vols = np.full(90, 100000.0)
+        base[85] = base[84] - 0.5
+        vols[85] = 5000000.0
+        df_obv = pd.DataFrame({
+            "Open": base - 0.5,
+            "High": base + 1.0,
+            "Low": base - 1.0,
+            "Close": base,
+            "Volume": vols,
+        }, index=idx)
+        res_obv = analyze_tech_smc(df_obv, ltp=float(base[-1]), capital=100000.0, risk_pct=2.0)
+        self.assertFalse(res_obv["obv_rising"])
+        self.assertNotEqual(res_obv["action"], "BUY")
+
+        # 2) Below 200 DMA: price dropped below long-term average
+        res_below = analyze_tech_smc(df_obv, ltp=80.0, capital=100000.0, risk_pct=2.0)
+        self.assertNotEqual(res_below["action"], "BUY")
+
+        # 3) Sideways chop (ADX < 20)
+        chop = 100.0 + np.sin(np.linspace(0, 12 * np.pi, 90)) * 2.0
+        df_chop = pd.DataFrame({
+            "Open": chop - 0.3,
+            "High": chop + 0.8,
+            "Low": chop - 0.8,
+            "Close": chop,
+            "Volume": np.full(90, 500000.0),
+        }, index=idx)
+        res_chop = analyze_tech_smc(df_chop, ltp=float(chop[-1]), capital=100000.0, risk_pct=2.0)
+        self.assertLess(res_chop["adx"], 20.0)
+        self.assertNotEqual(res_chop["action"], "BUY")
 
 
 if __name__ == "__main__":

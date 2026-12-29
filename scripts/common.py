@@ -666,9 +666,18 @@ def analyze_tech_smc(
         risk_budget *= 0.6  # 60% size rule in sideways ADX < 20
     qty = int(risk_budget // risk_per_share)
 
-    # Final Action Verdict
+    # Final Action Verdict (Hard Swing Guardrails: above 50/200 DMA, ADX >= 20, OBV rising)
+    buy_vetoes: list[str] = []
+    if not (price > dma50 and price > dma200):
+        buy_vetoes.append("Price below 50/200 DMA")
+    if adx < 20:
+        buy_vetoes.append(f"ADX {round(adx, 1)} < 20 (sideways chop)")
+    if not obv_rising:
+        buy_vetoes.append("OBV not rising (no accumulation)")
+
     if (
         tech_score >= 6.5
+        and not buy_vetoes
         and smc["structure_bias"] != "BEARISH"
         and pdi >= ndi
         and d_rsi <= 72

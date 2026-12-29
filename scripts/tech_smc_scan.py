@@ -91,10 +91,11 @@ def _evaluate_unified(
     t_score = tech["tech_score"]
     combined_score = round(f_score + t_score, 2)
 
-    # Combined verdict combining Stage 1 fundamental gate + Technical/SMC action
+    # Combined verdict combining Stage 1 fundamental gate + Positive MoS + Technical/SMC action
+    mos = fund["mos_pct"]
     if not fund["scorecard"]["stage1_pass"]:
         final_verdict = "STOP / AVOID (Stage 1 Fundamental Fail)"
-    elif (fund["mos_pct"] or 0) < 0 and tech["action"] == "BUY":
+    elif (mos is None or mos <= 0) and tech["action"] == "BUY":
         final_verdict = "WAIT / OVERVALUED (Good Chart, Negative MoS)"
     elif tech["action"] == "BUY":
         final_verdict = "BUY (Fundamental + Tech/SMC Aligned)"
@@ -219,8 +220,9 @@ def _print_format1_discovery(results: list[dict[str, Any]], universe: str, scann
             f"    SMC: {smc['structure_bias']} | BOS: {smc['bos_level']} | CHoCH: {smc['choch_level']} | "
             f"IDM: {smc['idm_level']} ({'Swept' if smc['idm_swept'] else 'Pending'}) | OB: {smc['demand_ob']} | FVG: {smc['fvg_zone']} | 15m: {rec['m15_bias']}"
         )
+        plan_prefix = "Plan" if rec["final_verdict"].startswith("BUY") else "Plan [DO NOT ENTER — VETOED]"
         print(
-            f"    Plan: Entry Rs {t['entry']} | Stop-Loss Rs {t['stop_loss']} | T1 (1:3) Rs {t['target_1_3rr']} | "
+            f"    {plan_prefix}: Entry Rs {t['entry']} | Stop-Loss Rs {t['stop_loss']} | T1 (1:3) Rs {t['target_1_3rr']} | "
             f"T2 Rs {t['target_2']} | Qty: {t['qty']} sh | Trail Exit: {t['trailing_exit']}"
         )
         if t["reasons_pro"]:
@@ -270,8 +272,9 @@ def _print_format2_single(rec: dict[str, Any]) -> None:
         f"FVG={smc['fvg_zone']} | PDH/PDL={smc['pdh_pdl_sweep']} | 15m={rec['m15_bias']}"
     )
     print("-" * 96)
+    plan_label = "EXECUTION PLAN (2% Risk Rule)" if rec["final_verdict"].startswith("BUY") else "EXECUTION PLAN [DO NOT ENTER — VETOED]"
     print(
-        f"EXECUTION PLAN (2% Risk Rule): Entry=Rs {t['entry']} | Mechanical SL=Rs {t['stop_loss']} | "
+        f"{plan_label}: Entry=Rs {t['entry']} | Mechanical SL=Rs {t['stop_loss']} | "
         f"Target 1 (1:3)=Rs {t['target_1_3rr']} | Target 2=Rs {t['target_2']} | Qty={t['qty']} shares"
     )
     print(f"EXIT / TRAILING RULE: {t['trailing_exit']} | 5-Day Swing Time Stop if stalled.")
@@ -294,6 +297,7 @@ def main() -> int:
     parser.add_argument("--risk-pct", type=float, default=2.0, help="Max risk per trade (pct)")
     parser.add_argument("--max-peg", type=float, default=None, help="Optional max PEG filter for discovery")
     parser.add_argument("--min-mos", type=float, default=None, help="Optional min Margin of Safety (pct) filter")
+    parser.add_argument("--buy-only", action="store_true", help="Return only fully aligned BUY setups (Stage 1 PASS, MoS > 0, Tech BUY)")
     parser.add_argument("--industry-pe", type=float, default=None, help="Override Industry P/E (single stock)")
     parser.add_argument("--sales-5y", type=float, default=None, help="Override 5Y Sales CAGR pct")
     parser.add_argument("--pat-5y", type=float, default=None, help="Override 5Y Profit CAGR pct")
@@ -430,12 +434,14 @@ def main() -> int:
                 continue
             if args.min_mos is not None and (f["mos_pct"] is None or f["mos_pct"] < args.min_mos):
                 continue
+            if args.buy_only and not rec["final_verdict"].startswith("BUY"):
+                continue
             candidates.append(rec)
 
-    # Sort by BUY priority + combined score + positive MoS
+    # Sort by full BUY verdict priority + combined score + positive MoS
     candidates.sort(
         key=lambda r: (
-            1 if r["tech_smc"]["action"] == "BUY" else 0,
+            1 if r["final_verdict"].startswith("BUY") else 0,
             r["combined_score"],
             min(40.0, max(-20.0, r["fundamental"]["mos_pct"] or 0.0)) / 10.0,
         ),

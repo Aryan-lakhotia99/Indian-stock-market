@@ -120,7 +120,8 @@ def compute_sme_risk_score(issue: SMEIssue) -> dict[str, Any]:
         score += 1
         flags.append(f"OFS {issue.o_f_s_pct:.1f}% (low promoter exit)")
 
-    score = min(100.0, round(score, 1))
+    # Normalize raw 110-pt sum cleanly onto 0-100 scale
+    score = min(100.0, round(score * (100.0 / 110.0), 1))
 
     # Verdict thresholds
     if score >= 70:

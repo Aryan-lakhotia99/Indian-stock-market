@@ -4,11 +4,18 @@ from __future__ import annotations
 
 import io
 import os
+import threading
+import time
 from typing import Any
 
 import numpy as np
 import pandas as pd
 import requests
+
+try:
+    from curl_cffi import requests as cf_requests  # type: ignore
+except Exception:
+    cf_requests = None
 
 UNIVERSE_URLS = {
     "nifty50": "https://www.niftyindices.com/IndexConstituent/ind_nifty50list.csv",
@@ -140,14 +147,43 @@ def compute_rsi(close: pd.Series, period: int = 14) -> pd.Series:
 
 
 def compute_atr(df: pd.DataFrame, period: int = 14) -> pd.Series:
-    """Compute Average True Range (ATR) on OHLC dataframe."""
+    """Compute Wilder-smoothed Average True Range (ATR) on OHLC dataframe."""
     prev_close = df["Close"].shift(1)
     tr = pd.concat([
         df["High"] - df["Low"],
         (df["High"] - prev_close).abs(),
         (df["Low"] - prev_close).abs(),
     ], axis=1).max(axis=1)
-    return tr.rolling(period, min_periods=min(period, len(df))).mean()
+    return tr.ewm(alpha=1.0 / period, adjust=False, min_periods=min(period, len(df))).mean()
+
+
+def compute_yang_zhang_vol(df: pd.DataFrame, window: int = 21) -> pd.Series:
+    """Compute annualized Yang-Zhang (2000) drift-independent OHLC volatility."""
+    if df is None or len(df) < 3:
+        return pd.Series(dtype=float)
+    o = df["Open"].astype(float).replace(0, np.nan)
+    h = df["High"].astype(float).replace(0, np.nan)
+    l = df["Low"].astype(float).replace(0, np.nan)
+    c = df["Close"].astype(float).replace(0, np.nan)
+    prev_c = c.shift(1)
+
+    log_ho = np.log(h / o)
+    log_lo = np.log(l / o)
+    log_co = np.log(c / o)
+    log_oc = np.log(o / prev_c)
+    log_hc = np.log(h / c)
+    log_lc = np.log(l / c)
+
+    rs = log_ho * log_hc + log_lo * log_lc
+    n = max(2, int(window))
+    k = 0.34 / (1.34 + (n + 1.0) / (n - 1.0))
+
+    var_o = log_oc.rolling(n, min_periods=min(10, n)).var(ddof=1)
+    var_c = log_co.rolling(n, min_periods=min(10, n)).var(ddof=1)
+    var_rs = rs.rolling(n, min_periods=min(10, n)).mean()
+
+    yz_var = (var_o + k * var_c + (1.0 - k) * var_rs).clip(lower=0.0)
+    return np.sqrt(yz_var * 252.0)
 
 
 def _candle_parts(df: pd.DataFrame) -> pd.DataFrame:
@@ -348,11 +384,47 @@ def compute_obv(df: pd.DataFrame) -> pd.Series:
     return (direction * df["Volume"]).cumsum()
 
 
-def fetch_nse_live_quote(symbol: str, timeout: int = 8) -> dict[str, Any] | None:
-    """Fetch near-live NSE equity quote (Free No-Broker Hybrid); returns None on failure."""
+_NSE_LOCK = threading.Lock()
+_NSE_SESS: Any = None
+_NSE_PRIMED_AT: float = 0.0
+_NSE_QUOTE_CACHE: dict[str, tuple[float, dict[str, Any]]] = {}
+
+
+def get_nse_session(force_reprime: bool = False, timeout: int = 10) -> Any:
+    """Return a shared, cookie-primed curl_cffi (or requests) NSE session."""
+    global _NSE_SESS, _NSE_PRIMED_AT
+    with _NSE_LOCK:
+        now = time.time()
+        if _NSE_SESS is None:
+            _NSE_SESS = cf_requests.Session(impersonate="chrome") if cf_requests else requests.Session()
+        if force_reprime or (now - _NSE_PRIMED_AT > 900.0):
+            try:
+                _NSE_SESS.get(
+                    "https://www.nseindia.com",
+                    headers={
+                        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/126.0.0.0 Safari/537.36",
+                        "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+                        "Accept-Language": "en-US,en;q=0.9",
+                    },
+                    timeout=timeout,
+                )
+                _NSE_PRIMED_AT = now
+            except Exception:
+                pass
+        return _NSE_SESS
+
+
+def fetch_nse_live_quote(symbol: str, timeout: int = 8, ttl: float = 20.0) -> dict[str, Any] | None:
+    """Fetch near-live NSE equity quote + delivery % via shared curl_cffi session."""
     clean_sym = symbol.strip().upper().replace(".NS", "").replace(".BO", "")
     if not clean_sym or clean_sym.startswith("^"):
         return None
+
+    now = time.time()
+    cached = _NSE_QUOTE_CACHE.get(clean_sym)
+    if cached and (now - cached[0] <= ttl):
+        return cached[1]
+
     headers = {
         "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/126.0.0.0 Safari/537.36",
         "Accept": "application/json, text/plain, */*",
@@ -360,15 +432,15 @@ def fetch_nse_live_quote(symbol: str, timeout: int = 8) -> dict[str, Any] | None
         "Referer": f"https://www.nseindia.com/get-quotes/equity?symbol={clean_sym}",
     }
     try:
-        sess = requests.Session()
-        sess.get("https://www.nseindia.com", headers=headers, timeout=timeout)
-        resp = sess.get(
-            f"https://www.nseindia.com/api/quote-equity?symbol={clean_sym}",
-            headers=headers,
-            timeout=timeout,
-        )
+        sess = get_nse_session(timeout=timeout)
+        url = f"https://www.nseindia.com/api/quote-equity?symbol={clean_sym}"
+        resp = sess.get(url, headers=headers, timeout=timeout)
+        if resp.status_code in (401, 403):
+            sess = get_nse_session(force_reprime=True, timeout=timeout)
+            resp = sess.get(url, headers=headers, timeout=timeout)
         if resp.status_code != 200:
             return None
+
         data = resp.json()
         pinfo = data.get("priceInfo") or {}
         intra = pinfo.get("intraDayHighLow") or {}
@@ -376,7 +448,19 @@ def fetch_nse_live_quote(symbol: str, timeout: int = 8) -> dict[str, Any] | None
         ltp = pinfo.get("lastPrice")
         if ltp is None:
             return None
-        return {
+
+        deliv_qty = None
+        deliv_pct = None
+        try:
+            t_resp = sess.get(f"{url}&section=trade_info", headers=headers, timeout=timeout)
+            if t_resp.status_code == 200:
+                dp = (t_resp.json().get("securityWiseDP") or {})
+                deliv_qty = dp.get("deliveryQuantity")
+                deliv_pct = dp.get("deliveryToTradedQuantity")
+        except Exception:
+            pass
+
+        out = {
             "symbol": clean_sym,
             "ltp": round(float(ltp), 2),
             "prev_close": pinfo.get("previousClose"),
@@ -385,9 +469,13 @@ def fetch_nse_live_quote(symbol: str, timeout: int = 8) -> dict[str, Any] | None
             "day_low": intra.get("min"),
             "pchange": round(float(pinfo.get("pChange", 0.0)), 2),
             "vwap": pinfo.get("vwap"),
+            "delivery_qty": deliv_qty,
+            "delivery_pct": deliv_pct,
             "last_update_time": meta.get("lastUpdateTime"),
             "source": "NSE India Live",
         }
+        _NSE_QUOTE_CACHE[clean_sym] = (now, out)
+        return out
     except Exception:
         return None
 
@@ -439,29 +527,30 @@ def detect_smc_structure(df: pd.DataFrame) -> dict[str, Any]:
     else:
         bias = "SIDEWAYS"
 
-    # Inducement (IDM): last valid pullback low in bullish impulse (or high in bearish)
+    # Causal Inducement (IDM): extract pullback pivot strictly BEFORE the sweep-evaluation window [-4:]
+    # so a bar never tautologically triggers a sweep against itself.
     idm_level = None
     idm_swept = False
-    if len(work) >= 8:
-        recent_slice = work.iloc[-15:-1]
+    if len(work) >= 12:
+        prior_slice = work.iloc[-20:-4]
         if bias == "BULLISH":
-            # Pullback candles that swept a prior candle's low
             pb_lows = [
-                float(recent_slice["Low"].iloc[k])
-                for k in range(1, len(recent_slice))
-                if float(recent_slice["Low"].iloc[k]) < float(recent_slice["Low"].iloc[k - 1])
+                float(prior_slice["Low"].iloc[k])
+                for k in range(1, len(prior_slice) - 1)
+                if float(prior_slice["Low"].iloc[k]) < float(prior_slice["Low"].iloc[k - 1])
+                and float(prior_slice["Low"].iloc[k]) <= float(prior_slice["Low"].iloc[k + 1])
             ]
             idm_level = round(pb_lows[-1], 2) if pb_lows else round(last_sl, 2)
-            # Check if recent 3 candles wicked/swept below IDM and closed back above
             idm_swept = any(
                 float(lows[-k]) <= idm_level and float(closes[-k]) >= idm_level
                 for k in range(1, min(5, len(work)))
             )
         else:
             pb_highs = [
-                float(recent_slice["High"].iloc[k])
-                for k in range(1, len(recent_slice))
-                if float(recent_slice["High"].iloc[k]) > float(recent_slice["High"].iloc[k - 1])
+                float(prior_slice["High"].iloc[k])
+                for k in range(1, len(prior_slice) - 1)
+                if float(prior_slice["High"].iloc[k]) > float(prior_slice["High"].iloc[k - 1])
+                and float(prior_slice["High"].iloc[k]) >= float(prior_slice["High"].iloc[k + 1])
             ]
             idm_level = round(pb_highs[-1], 2) if pb_highs else round(last_sh, 2)
             idm_swept = any(
@@ -469,7 +558,11 @@ def detect_smc_structure(df: pd.DataFrame) -> dict[str, Any]:
                 for k in range(1, min(5, len(work)))
             )
 
-    # Unmitigated 3-candle FVG & adjacent Order Block in last 25 bars
+    # Unmitigated 3-candle FVG (>= 0.25 ATR) & impulse-backed Order Block in last 25 bars
+    atr_s = compute_atr(work, 14)
+    atr_ref = float(atr_s.iloc[-1]) if not atr_s.empty and pd.notna(atr_s.iloc[-1]) else max(1e-4, last_close * 0.015)
+    min_fvg_gap = 0.25 * atr_ref
+
     bull_fvg = None
     bear_fvg = None
     demand_ob = None
@@ -478,14 +571,13 @@ def detect_smc_structure(df: pd.DataFrame) -> dict[str, Any]:
     for k in range(start_k, len(work)):
         c1_h, c1_l = float(highs[k - 2]), float(lows[k - 2])
         c3_h, c3_l = float(highs[k]), float(lows[k])
-        if c3_l > c1_h:
-            # Bullish FVG; check not completely mitigated below c1_h after k
+        impulse = abs(float(closes[k - 1]) - float(closes[k - 2]))
+        if c3_l > c1_h and (c3_l - c1_h) >= min_fvg_gap and impulse >= 0.8 * atr_ref:
             if lows[k:].min() > c1_h:
                 bull_fvg = (round(c1_h, 2), round(c3_l, 2))
-                # Order block: last red candle at k-2 or k-1
                 ob_idx = k - 1 if closes[k - 1] < opens[k - 1] else k - 2
                 demand_ob = (round(float(lows[ob_idx]), 2), round(float(highs[ob_idx]), 2))
-        if c3_h < c1_l:
+        if c3_h < c1_l and (c1_l - c3_h) >= min_fvg_gap and impulse >= 0.8 * atr_ref:
             if highs[k:].max() < c1_l:
                 bear_fvg = (round(c3_h, 2), round(c1_l, 2))
                 ob_idx = k - 1 if closes[k - 1] > opens[k - 1] else k - 2

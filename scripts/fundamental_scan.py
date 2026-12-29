@@ -32,6 +32,12 @@ SECTOR_DEFAULTS = {
     "Consumer Services": {"ind_pe": 50.0, "opm_floor": 5.0, "roa_min": 5.0},
     "Chemicals": {"ind_pe": 32.0, "opm_floor": 15.0, "roa_min": 8.0},
     "Financial Services": {"ind_pe": 22.0, "opm_floor": 0.0, "roa_min": 0.8},
+    "Oil Gas & Consumable Fuels": {"ind_pe": 16.0, "opm_floor": 8.0, "roa_min": 6.0},
+    "Power": {"ind_pe": 22.0, "opm_floor": 15.0, "roa_min": 5.0},
+    "Telecommunication": {"ind_pe": 35.0, "opm_floor": 15.0, "roa_min": 4.0},
+    "Metals & Mining": {"ind_pe": 16.0, "opm_floor": 12.0, "roa_min": 6.0},
+    "Construction": {"ind_pe": 28.0, "opm_floor": 8.0, "roa_min": 5.0},
+    "Realty": {"ind_pe": 40.0, "opm_floor": 15.0, "roa_min": 5.0},
     "Other": {"ind_pe": 28.0, "opm_floor": 10.0, "roa_min": 8.0},
 }
 
@@ -49,10 +55,24 @@ def _match_sector_defaults(industry_or_sector: str, yf_industry: str = "") -> di
         return SECTOR_DEFAULTS["Financial Services"]
     if any(k in text for k in ["fmcg", "tobacco", "packaged food", "household", "beverage"]):
         return SECTOR_DEFAULTS["Fast Moving Consumer Goods"]
+    if any(k in text for k in ["consumer durable", "electronics", "appliance", "jewellery", "footwear"]):
+        return SECTOR_DEFAULTS["Consumer Durables"]
     if any(k in text for k in ["auto", "vehicle", "motorcycle", "tractor"]):
         return SECTOR_DEFAULTS["Automobile and Auto Components"]
     if any(k in text for k in ["electrical", "machinery", "aerospace", "defense", "capital", "engineering"]):
         return SECTOR_DEFAULTS["Capital Goods"]
+    if any(k in text for k in ["oil", "gas", "petroleum", "refin", "coal"]):
+        return SECTOR_DEFAULTS["Oil Gas & Consumable Fuels"]
+    if any(k in text for k in ["power", "utilities", "electric utility"]):
+        return SECTOR_DEFAULTS["Power"]
+    if any(k in text for k in ["telecom", "wireless", "communication"]):
+        return SECTOR_DEFAULTS["Telecommunication"]
+    if any(k in text for k in ["metal", "steel", "aluminium", "copper", "mining"]):
+        return SECTOR_DEFAULTS["Metals & Mining"]
+    if any(k in text for k in ["construction", "infrastructure", "cement"]):
+        return SECTOR_DEFAULTS["Construction"]
+    if any(k in text for k in ["realty", "real estate"]):
+        return SECTOR_DEFAULTS["Realty"]
     if any(k in text for k in ["retail", "apparel", "store", "lodging"]):
         return SECTOR_DEFAULTS["Consumer Services"]
     if any(k in text for k in ["chemical", "fertilizer", "paint"]):
@@ -97,10 +117,17 @@ def _extract_statements(t: yf.Ticker) -> dict[str, Any]:
         eq_r = _first_row(bal, ["Stockholders Equity", "Common Stock Equity", "Total Equity Gross Minority Interest"])
         ret_r = _first_row(bal, ["Retained Earnings"])
         debt_r = _first_row(bal, ["Total Debt"])
+        ltd_r = _first_row(bal, ["Long Term Debt", "Long Term Debt And Capital Lease Obligation"])
         as_r = _first_row(bal, ["Total Assets"])
+        tl_r = _first_row(bal, ["Total Liabilities Net Minority Interest", "Total Liab"])
         cl_r = _first_row(bal, ["Current Liabilities"])
         ca_r = _first_row(bal, ["Current Assets"])
+        cash_r = _first_row(bal, ["Cash And Cash Equivalents", "Cash Cash Equivalents And Short Term Investments"])
         ar_r = _first_row(bal, ["Accounts Receivable", "Receivables"])
+        shares_r = _first_row(bal, ["Ordinary Shares Number", "Share Issued"])
+        gp_r = _first_row(inc, ["Gross Profit"])
+        sga_r = _first_row(inc, ["Selling General And Administration"])
+        dep_r = _first_row(cf, ["Depreciation And Amortization", "Depreciation"])
         ocf_r = _first_row(cf, ["Operating Cash Flow", "Cash Flow From Continuing Operating Activities"])
 
         for col in [c for c in inc.columns if c in bal.columns]:
@@ -108,14 +135,21 @@ def _extract_statements(t: yf.Ticker) -> dict[str, Any]:
             ebit = float(inc.loc[ebit_r, col]) if ebit_r and pd.notna(inc.loc[ebit_r, col]) else np.nan
             pat = float(inc.loc[pat_r, col]) if pat_r and pd.notna(inc.loc[pat_r, col]) else np.nan
             intr = abs(float(inc.loc[int_r, col])) if int_r and pd.notna(inc.loc[int_r, col]) else np.nan
+            gp = float(inc.loc[gp_r, col]) if gp_r and pd.notna(inc.loc[gp_r, col]) else np.nan
+            sga = float(inc.loc[sga_r, col]) if sga_r and pd.notna(inc.loc[sga_r, col]) else np.nan
 
             eq = float(bal.loc[eq_r, col]) if eq_r and pd.notna(bal.loc[eq_r, col]) else np.nan
             ret = float(bal.loc[ret_r, col]) if ret_r and pd.notna(bal.loc[ret_r, col]) else np.nan
-            dbt = float(bal.loc[debt_r, col]) if debt_r and pd.notna(bal.loc[debt_r, col]) else 0.0
+            dbt = float(bal.loc[debt_r, col]) if debt_r and pd.notna(bal.loc[debt_r, col]) else np.nan
+            ltd = float(bal.loc[ltd_r, col]) if ltd_r and pd.notna(bal.loc[ltd_r, col]) else np.nan
             asv = float(bal.loc[as_r, col]) if as_r and pd.notna(bal.loc[as_r, col]) else np.nan
+            tlv = float(bal.loc[tl_r, col]) if tl_r and pd.notna(bal.loc[tl_r, col]) else np.nan
             clv = float(bal.loc[cl_r, col]) if cl_r and pd.notna(bal.loc[cl_r, col]) else np.nan
             cav = float(bal.loc[ca_r, col]) if ca_r and pd.notna(bal.loc[ca_r, col]) else np.nan
+            cashv = float(bal.loc[cash_r, col]) if cash_r and pd.notna(bal.loc[cash_r, col]) else np.nan
             arv = float(bal.loc[ar_r, col]) if ar_r and pd.notna(bal.loc[ar_r, col]) else np.nan
+            shv = float(bal.loc[shares_r, col]) if shares_r and pd.notna(bal.loc[shares_r, col]) else np.nan
+            dep = float(cf.loc[dep_r, col]) if dep_r and cf is not None and col in cf.columns and pd.notna(cf.loc[dep_r, col]) else np.nan
             ocf = float(cf.loc[ocf_r, col]) if ocf_r and cf is not None and col in cf.columns and pd.notna(cf.loc[ocf_r, col]) else np.nan
 
             if pd.isna(rev) and pd.isna(pat):
@@ -124,16 +158,29 @@ def _extract_statements(t: yf.Ticker) -> dict[str, Any]:
             annual_rows.append({
                 "period": str(col)[:10],
                 "rev_cr": round(rev / 1e7, 1) if pd.notna(rev) else None,
+                "ebit_cr": round(ebit / 1e7, 1) if pd.notna(ebit) else None,
                 "pat_cr": round(pat / 1e7, 1) if pd.notna(pat) else None,
+                "gp_cr": round(gp / 1e7, 1) if pd.notna(gp) else None,
+                "sga_cr": round(sga / 1e7, 1) if pd.notna(sga) else None,
                 "ret_cr": round(ret / 1e7, 1) if pd.notna(ret) else None,
-                "debt_cr": round(dbt / 1e7, 1),
+                "eq_cr": round(eq / 1e7, 1) if pd.notna(eq) else None,
+                "debt_cr": round(dbt / 1e7, 1) if pd.notna(dbt) else None,
+                "ltd_cr": round(ltd / 1e7, 1) if pd.notna(ltd) else None,
+                "assets_cr": round(asv / 1e7, 1) if pd.notna(asv) else None,
+                "liab_cr": round(tlv / 1e7, 1) if pd.notna(tlv) else None,
+                "ca_cr": round(cav / 1e7, 1) if pd.notna(cav) else None,
+                "cl_cr": round(clv / 1e7, 1) if pd.notna(clv) else None,
+                "cash_cr": round(cashv / 1e7, 1) if pd.notna(cashv) else None,
+                "ar_cr": round(arv / 1e7, 1) if pd.notna(arv) else None,
+                "shares": shv if pd.notna(shv) else None,
+                "dep_cr": round(dep / 1e7, 1) if pd.notna(dep) else None,
                 "ocf_cr": round(ocf / 1e7, 1) if pd.notna(ocf) else None,
                 "opm": round(ebit / rev * 100.0, 2) if pd.notna(ebit) and pd.notna(rev) and rev > 0 else None,
                 "npm": round(pat / rev * 100.0, 2) if pd.notna(pat) and pd.notna(rev) and rev > 0 else None,
                 "roe": round(pat / eq * 100.0, 2) if pd.notna(pat) and pd.notna(eq) and eq > 0 else None,
                 "roce": round(ebit / (asv - clv) * 100.0, 2) if pd.notna(ebit) and pd.notna(asv) and pd.notna(clv) and (asv - clv) > 0 else None,
                 "roa": round(pat / asv * 100.0, 2) if pd.notna(pat) and pd.notna(asv) and asv > 0 else None,
-                "de": round(dbt / eq, 2) if pd.notna(eq) and eq > 0 else None,
+                "de": round(dbt / eq, 2) if pd.notna(dbt) and pd.notna(eq) and eq > 0 else None,
                 "cr": round(cav / clv, 2) if pd.notna(cav) and pd.notna(clv) and clv > 0 else None,
                 "int_cov": round(ebit / intr, 2) if pd.notna(ebit) and pd.notna(intr) and intr > 0 else None,
                 "ddays": round(arv / rev * 365.0, 1) if pd.notna(arv) and pd.notna(rev) and rev > 0 else None,
@@ -160,6 +207,119 @@ def _extract_statements(t: yf.Ticker) -> dict[str, Any]:
             })
 
     return {"annual": annual_rows, "quarterly": q_rows}
+
+
+def compute_forensic_scores(ann_rows: list[dict[str, Any]], is_financial: bool = False) -> dict[str, Any]:
+    """Compute Piotroski F-Score, Beneish M-Score, Altman Z''-Score, Sloan Accrual & Cash Conversion."""
+    out: dict[str, Any] = {
+        "piotroski_f": None,
+        "beneish_m": None,
+        "altman_z2": None,
+        "sloan_accrual": None,
+        "cash_conversion_3y": None,
+        "forensic_flags": [],
+        "forensic_veto": False,
+    }
+    if not ann_rows:
+        return out
+
+    flags: list[str] = []
+    cur = ann_rows[-1]
+    prev = ann_rows[-2] if len(ann_rows) >= 2 else None
+
+    # 3Y Cash Conversion = sum(OCF) / sum(PAT) across paired years
+    paired = [(r["ocf_cr"], r["pat_cr"]) for r in ann_rows[-3:] if r.get("ocf_cr") is not None and r.get("pat_cr") is not None]
+    if not is_financial and paired and sum(p for _, p in paired) > 0:
+        ocf_sum = sum(o for o, _ in paired)
+        pat_sum = sum(p for _, p in paired)
+        cc = round(ocf_sum / pat_sum, 2)
+        out["cash_conversion_3y"] = cc
+        if ocf_sum <= 0:
+            flags.append(f"Negative 3Y OCF={round(ocf_sum, 1)} vs positive PAT")
+            out["forensic_veto"] = True
+        elif cc < 0.70:
+            flags.append(f"Weak 3Y OCF/PAT={cc} (<0.70)")
+
+    if is_financial:
+        out["forensic_flags"] = flags
+        return out
+
+    # Piotroski F-Score (0-9)
+    if cur.get("assets_cr") and cur["assets_cr"] > 0 and prev and prev.get("assets_cr") and prev["assets_cr"] > 0:
+        f_pts = 0
+        ta0, ta1 = prev["assets_cr"], cur["assets_cr"]
+        roa1 = (cur.get("pat_cr") or 0) / ta1
+        roa0 = (prev.get("pat_cr") or 0) / ta0
+        cfo1 = (cur.get("ocf_cr") or 0) / ta1
+        if roa1 > 0:
+            f_pts += 1
+        if cfo1 > 0:
+            f_pts += 1
+        if roa1 > roa0:
+            f_pts += 1
+        if cfo1 > roa1:
+            f_pts += 1
+        ltd1 = (cur.get("ltd_cr") if cur.get("ltd_cr") is not None else (cur.get("debt_cr") or 0)) / ta1
+        ltd0 = (prev.get("ltd_cr") if prev.get("ltd_cr") is not None else (prev.get("debt_cr") or 0)) / ta0
+        if ltd1 <= ltd0:
+            f_pts += 1
+        if cur.get("cr") is not None and prev.get("cr") is not None and cur["cr"] > prev["cr"]:
+            f_pts += 1
+        if cur.get("shares") and prev.get("shares") and cur["shares"] <= prev["shares"] * 1.005:
+            f_pts += 1
+        gm1 = (cur.get("gp_cr") or 0) / cur["rev_cr"] if cur.get("rev_cr") else 0
+        gm0 = (prev.get("gp_cr") or 0) / prev["rev_cr"] if prev.get("rev_cr") else 0
+        if gm1 > gm0:
+            f_pts += 1
+        at1 = (cur.get("rev_cr") or 0) / ta1
+        at0 = (prev.get("rev_cr") or 0) / ta0
+        if at1 > at0:
+            f_pts += 1
+        out["piotroski_f"] = f_pts
+        if f_pts < 4:
+            flags.append(f"Piotroski F-Score={f_pts}/9 (<4 distress)")
+            out["forensic_veto"] = True
+
+    # Altman Z''-Score (Emerging Markets)
+    if cur.get("assets_cr") and cur["assets_cr"] > 0 and cur.get("liab_cr") and cur["liab_cr"] > 0:
+        ta = cur["assets_cr"]
+        wc = (cur.get("ca_cr") or 0) - (cur.get("cl_cr") or 0)
+        re = cur.get("ret_cr") or 0
+        ebit = cur.get("ebit_cr") or 0
+        eq = cur.get("eq_cr") or 0
+        z2 = round(6.56 * (wc / ta) + 3.26 * (re / ta) + 6.72 * (ebit / ta) + 1.05 * (eq / cur["liab_cr"]), 2)
+        out["altman_z2"] = z2
+        if z2 < 1.23:
+            flags.append(f"Altman Z''={z2} (<1.23 distress)")
+            out["forensic_veto"] = True
+
+    # Sloan Accrual Ratio
+    if prev and cur.get("assets_cr") and prev.get("assets_cr"):
+        avg_ta = 0.5 * (cur["assets_cr"] + prev["assets_cr"])
+        if avg_ta > 0 and cur.get("ca_cr") is not None and prev.get("ca_cr") is not None and cur.get("cl_cr") is not None and prev.get("cl_cr") is not None:
+            dca = (cur["ca_cr"] - (cur.get("cash_cr") or 0)) - (prev["ca_cr"] - (prev.get("cash_cr") or 0))
+            dcl = cur["cl_cr"] - prev["cl_cr"]
+            accrual = (dca - dcl - (cur.get("dep_cr") or 0)) / avg_ta
+            out["sloan_accrual"] = round(accrual, 3)
+            if accrual > 0.10:
+                flags.append(f"High Sloan Accrual={round(accrual, 2)} (>0.10)")
+
+    # Beneish M-Score (8-Var, conservative risk flag)
+    if prev and cur.get("rev_cr") and prev.get("rev_cr") and cur.get("assets_cr") and prev.get("assets_cr"):
+        r1, r0 = cur["rev_cr"], prev["rev_cr"]
+        ta1, ta0 = cur["assets_cr"], prev["assets_cr"]
+        dsri = ((cur.get("ar_cr") or 0) / r1) / max(1e-4, ((prev.get("ar_cr") or 0) / r0)) if prev.get("ar_cr") else 1.0
+        gmi = ((prev.get("gp_cr") or r0 * 0.3) / r0) / max(1e-4, ((cur.get("gp_cr") or r1 * 0.3) / r1))
+        aqi = max(0.5, (1.0 - ((cur.get("ca_cr") or 0) / ta1)) / max(1e-4, (1.0 - ((prev.get("ca_cr") or 0) / ta0))))
+        sgi = r1 / r0
+        tata = ((cur.get("pat_cr") or 0) - (cur.get("ocf_cr") or 0)) / ta1
+        m_score = round(-4.84 + 0.920 * dsri + 0.528 * gmi + 0.404 * aqi + 0.892 * sgi + 0.115 * 1.0 - 0.172 * 1.0 - 0.327 * 1.0 + 4.679 * tata, 2)
+        out["beneish_m"] = m_score
+        if m_score > -1.78 and (dsri > 1.3 or tata > 0.05):
+            flags.append(f"Beneish M={m_score} (>-1.78 w/ DSRI={round(dsri, 2)}, TATA={round(tata, 2)})")
+
+    out["forensic_flags"] = flags
+    return out
 
 
 def compute_scorecard(metrics: dict[str, Any]) -> dict[str, Any]:
@@ -277,7 +437,12 @@ def compute_scorecard(metrics: dict[str, Any]) -> dict[str, Any]:
             s1_roa += 0.5
     s1_breakdown["roa"] = s1_roa
 
-    s1_total = round(sum(s1_breakdown.values()), 2)
+    # Rescale Stage 1 for Financials (Banks/NBFCs): only 5 valid criteria exist (sales, pat, roe, rel_pe, roa)
+    # so normalize their 0-5 sum to 0-10 instead of capping them at 5.0/10 below the 5.5 gate.
+    if is_fin:
+        s1_total = round(sum(s1_breakdown.values()) * 2.0, 2)
+    else:
+        s1_total = round(sum(s1_breakdown.values()), 2)
     gate_floor = 5.5 if is_fin else 6.5
     passed_s1 = s1_total >= gate_floor
 
@@ -320,7 +485,7 @@ def compute_scorecard(metrics: dict[str, Any]) -> dict[str, Any]:
     # Balance Sheet (1 pt)
     bs_pts = 0.0
     rets = [r["ret_cr"] for r in ann_rows if r["ret_cr"] is not None]
-    debts = [r["debt_cr"] for r in ann_rows]
+    debts = [r["debt_cr"] for r in ann_rows if r.get("debt_cr") is not None]
     if len(rets) >= 2 and rets[-1] > rets[0]:
         if is_fin:
             bs_pts = 0.5
@@ -465,6 +630,10 @@ def analyze_stock(
             "quarterly": stmts["quarterly"],
         }
         scorecard = compute_scorecard(metrics)
+        forensic = compute_forensic_scores(ann, is_financial=is_fin)
+        if forensic.get("forensic_veto"):
+            scorecard["stage1_pass"] = False
+        scorecard["forensic"] = forensic
 
         # Valuation metrics
         fair_price = round(eps * ind_pe, 1) if (eps and eps > 0 and ind_pe) else None

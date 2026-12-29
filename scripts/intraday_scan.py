@@ -52,7 +52,12 @@ def _to_ist(df: pd.DataFrame) -> pd.DataFrame:
     """Ensure OHLCV index is localized/converted to Asia/Kolkata (IST)."""
     out = df.copy()
     if out.index.tz is None:
-        out.index = out.index.tz_localize("UTC").tz_convert("Asia/Kolkata")
+        # Naive intraday timestamps in NSE CSVs/tests are typically already IST (09:15-15:30)
+        hours = pd.Series(out.index).dt.hour
+        if (hours >= 9).all() and (hours <= 16).all():
+            out.index = out.index.tz_localize("Asia/Kolkata")
+        else:
+            out.index = out.index.tz_localize("UTC").tz_convert("Asia/Kolkata")
     else:
         out.index = out.index.tz_convert("Asia/Kolkata")
     return out
@@ -302,9 +307,7 @@ def _compute_benchmark_context(df: pd.DataFrame, symbol: str = "^NSEI") -> dict[
         return {"symbol": symbol, "regime": "UNKNOWN", "bias": "NEUTRAL", "day_chg_pct": 0.0, "higher_lows": False, "lower_highs": False}
 
     work = _to_ist(df.dropna(subset=["Open", "High", "Low", "Close"]).copy())
-    if "Volume" not in work.columns:
-        work["Volume"] = 1.0
-    work["Volume"] = work["Volume"].replace(0, 1.0)
+    has_vol = "Volume" in work.columns and bool((work["Volume"] > 0).any())
     latest_date = work.index[-1].date()
     day_df = work[work.index.date == latest_date].copy()
     if len(day_df) < 3:
@@ -312,12 +315,15 @@ def _compute_benchmark_context(df: pd.DataFrame, symbol: str = "^NSEI") -> dict[
 
     prev_df = work[work.index.date < latest_date]
     ref_close = float(prev_df["Close"].iloc[-1]) if not prev_df.empty else float(day_df["Open"].iloc[0])
-    day_df["vwap"] = compute_session_vwap(day_df)
     day_df["ema20"] = work["Close"].ewm(span=20, adjust=False).mean().reindex(day_df.index)
-
     close_p = float(day_df["Close"].iloc[-1])
-    vwap_p = float(day_df["vwap"].iloc[-1]) if pd.notna(day_df["vwap"].iloc[-1]) else close_p
     ema20_p = float(day_df["ema20"].iloc[-1]) if pd.notna(day_df["ema20"].iloc[-1]) else close_p
+
+    if has_vol:
+        day_df["vwap"] = compute_session_vwap(day_df)
+        vwap_p = float(day_df["vwap"].iloc[-1]) if pd.notna(day_df["vwap"].iloc[-1]) else ema20_p
+    else:
+        vwap_p = None
     chg = (close_p / ref_close - 1.0) * 100.0
 
     lows = day_df["Low"].tail(6).to_numpy()
@@ -328,9 +334,10 @@ def _compute_benchmark_context(df: pd.DataFrame, symbol: str = "^NSEI") -> dict[
     # Recent bar returns for institutional absorption checks
     ret_tail = day_df["Close"].pct_change().tail(5).fillna(0.0).to_numpy()
 
-    if close_p > vwap_p and close_p > ema20_p and (higher_lows or chg > 0.10):
+    anchor_p = vwap_p if vwap_p is not None else ema20_p
+    if close_p > anchor_p and close_p > ema20_p and (higher_lows or chg > 0.10):
         regime, bias = "BULLISH", "LONG"
-    elif close_p < vwap_p and close_p < ema20_p and (lower_highs or chg < -0.10):
+    elif close_p < anchor_p and close_p < ema20_p and (lower_highs or chg < -0.10):
         regime, bias = "BEARISH", "SHORT"
     elif close_p > ema20_p and chg >= 0:
         regime, bias = "MILD_BULLISH", "LONG"
@@ -343,7 +350,7 @@ def _compute_benchmark_context(df: pd.DataFrame, symbol: str = "^NSEI") -> dict[
         "symbol": symbol,
         "latest_bar": str(day_df.index[-1])[:19],
         "close": round(close_p, 2),
-        "vwap": round(vwap_p, 2),
+        "vwap": round(vwap_p, 2) if vwap_p is not None else None,
         "ema20": round(ema20_p, 2),
         "day_chg_pct": round(chg, 2),
         "higher_lows": higher_lows,
@@ -523,19 +530,20 @@ def _evaluate_direction(
     if bos_ok or (is_long and ltp > orb_high) or (not is_long and ltp < orb_low):
         l3 += 3.0
 
-    # Provisional SL distance for R:R runway check
+    # Consistent entry, SL & R:R runway check
+    entry = round(high_bar * 1.0005, 2) if is_long else round(low_bar * 0.9995, 2)
     pb_slice = day_df.tail(3)
     raw_sl = (float(pb_slice["Low"].min()) - 0.25 * atr) if is_long else (float(pb_slice["High"].max()) + 0.25 * atr)
-    sl_px = _avoid_round_number_sl(min(raw_sl, ltp - 0.8 * atr) if is_long else max(raw_sl, ltp + 0.8 * atr), bias)
-    risk = max(abs(ltp - sl_px), 0.1)
+    sl_px = _avoid_round_number_sl(min(raw_sl, entry - 0.8 * atr) if is_long else max(raw_sl, entry + 0.8 * atr), bias)
+    risk = max(abs(entry - sl_px), 0.1)
     if is_long:
-        barriers = [b for b in [cpr["r1"], cpr["r2"], pdh] if b is not None and b > ltp * 1.001]
-        nearest_barrier = min(barriers) if barriers else ltp + 3.0 * risk
-        runway_rr = (nearest_barrier - ltp) / risk
+        barriers = [b for b in [cpr["r1"], cpr["r2"], pdh] if b is not None and b > entry * 1.001]
+        nearest_barrier = min(barriers) if barriers else entry + 3.0 * risk
+        runway_rr = (nearest_barrier - entry) / risk
     else:
-        barriers = [b for b in [cpr["s1"], cpr["s2"], pdl] if b is not None and b < ltp * 0.999]
-        nearest_barrier = max(barriers) if barriers else ltp - 3.0 * risk
-        runway_rr = (ltp - nearest_barrier) / risk
+        barriers = [b for b in [cpr["s1"], cpr["s2"], pdl] if b is not None and b < entry * 0.999]
+        nearest_barrier = max(barriers) if barriers else entry - 3.0 * risk
+        runway_rr = (entry - nearest_barrier) / risk
 
     if runway_rr >= 2.0:
         l3 += 3.0
@@ -677,7 +685,7 @@ def _evaluate_direction(
     body_pct = abs(ltp - open_bar) / bar_rng
 
     c_clv = (clv >= 0.50 and ltp > open_bar) if is_long else (clv <= -0.50 and ltp < open_bar)
-    c_expand = (body_pct >= 0.55) and (rvol >= 1.5)
+    c_expand = (body_pct >= 0.55) and (rvol >= 1.5) and ((ltp > open_bar) if is_long else (ltp < open_bar))
 
     pats = detect_candlestick_patterns(day_df, lookback=2, require_volume=False)
     dir_pat = next((p["pattern"] for p in reversed(pats) if p["bias"] == bias), None)
@@ -719,9 +727,7 @@ def _evaluate_direction(
     total_score = round(min(100.0, total_score), 1)
     tier = "Tier A+" if total_score >= 90.0 else ("Tier A" if total_score >= 80.0 else "WAIT/REJECT")
 
-    # Entry, SL, Smart Target & Early Exhaustion Exit Plan
-    entry = round(high_bar * 1.0005, 2) if is_long else round(low_bar * 0.9995, 2)
-    risk = max(abs(entry - sl_px), 0.1)
+    # Entry, SL, Smart Target & Early Exhaustion Exit Plan (already anchored to `entry`)
     t1_rr = 1.5
     t2_rr = 2.5
     t1 = round(entry + t1_rr * risk, 2) if is_long else round(entry - t1_rr * risk, 2)

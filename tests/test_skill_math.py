@@ -320,6 +320,96 @@ class SkillMathTests(unittest.TestCase):
         self.assertLess(res_chop["adx"], 20.0)
         self.assertNotEqual(res_chop["action"], "BUY")
 
+    def test_financial_bank_stage1_can_pass_and_forensic_gates(self):
+        from fundamental_scan import compute_forensic_scores
+
+        bank_sc = compute_scorecard({
+            "is_financial": True,
+            "sales_cagr": 16.0,
+            "sales_1y": 18.0,
+            "pat_cagr": 17.0,
+            "pat_1y": 20.0,
+            "roe_1y": 16.5,
+            "roe_avg": 15.0,
+            "rel_pe": 0.9,
+            "roa_1y": 1.8,
+            "roa_avg": 1.6,
+            "roa_min": 0.8,
+            "annual": [{"rev_cr": 100, "pat_cr": 20, "npm": 20, "ret_cr": 50, "roe": 15, "ddays": None, "ocf_cr": None, "ocf_pct": None, "opm": None, "roce": None}],
+            "quarterly": [],
+        })
+        self.assertTrue(bank_sc["stage1_pass"])
+        self.assertGreater(bank_sc["stage1_score"], 5.5)
+
+        weak_cc = compute_forensic_scores([
+            {"rev_cr": 100, "pat_cr": 20, "ocf_cr": -5, "assets_cr": 100, "liab_cr": 80, "ca_cr": 20, "cl_cr": 40, "ret_cr": 5, "ebit_cr": 5, "eq_cr": 20}
+        ])
+        self.assertTrue(weak_cc["forensic_veto"])
+
+    def test_quant_backtest_split_exit_and_bootstrap(self):
+        from quant_backtest import (
+            block_bootstrap_max_dd,
+            compute_deflated_sharpe,
+            compute_indian_equity_charges,
+            purged_walk_forward_splits,
+            simulate_split_exit_trade,
+        )
+
+        idx = pd.date_range("2026-12-01 09:30", periods=10, freq="5min")
+        bars = pd.DataFrame({
+            "Open": [100, 102, 104, 106, 105, 103, 100, 100, 100, 100],
+            "High": [102, 104, 106, 107, 105, 103, 101, 101, 101, 101],
+            "Low": [100, 101, 103, 104, 102, 99.5, 99, 99, 99, 99],
+            "Close": [102, 103, 105, 105, 102, 100, 100, 100, 100, 100],
+            "Volume": [1000] * 10,
+        }, index=idx)
+        res = simulate_split_exit_trade(entry=100.0, sl=98.0, qty=10, direction=1, bars=bars, partial_rr=1.5, mode="MIS")
+        # 5 shares hit +1.5R (103.0 -> +15), 5 shares stop at BE (100.0 -> 0) => gross ~ +15
+        self.assertTrue(res["scaled"])
+        self.assertAlmostEqual(res["gross_pnl"], 15.0, places=1)
+        self.assertGreater(compute_indian_equity_charges(1000.0, 1015.0, "MIS"), 0.0)
+        self.assertGreater(len(purged_walk_forward_splits(300, 180, 45, 5)), 1)
+        self.assertGreater(compute_deflated_sharpe(2.0, 100, 5), 0.5)
+        dd = block_bootstrap_max_dd([100, -50, 80, -40, 60, -30], n_paths=200, block_size=2)
+        self.assertLessEqual(dd["p95_max_dd"], dd["p50_max_dd"])
+
+    def test_mf_overlap_canonical_aliases_and_score(self):
+        from mf_analyzer import compute_mf_score
+
+        res = calculate_portfolio_overlap({
+            "Fund A": {"SBIN": 6.0, "LT": 5.0},
+            "Fund B": {"State Bank of India Ltd": 4.0, "Larsen & Toubro Limited": 3.0},
+        })
+        self.assertEqual(res[0]["common_stock_count"], 2)
+        self.assertEqual(res[0]["overlap_pct"], 7.0)
+        sc = compute_mf_score({"rolling_3y_beat_pct": 90, "rolling_1y_beat_pct": 80, "alpha": 3.5, "info_ratio_3y": 0.6, "sortino": 1.8, "down_capture_pct": 75, "history_years": 8})
+        self.assertGreater(sc, 16.0)
+
+    def test_ipo_anchor_fuzzy_scoring_and_econometric_verdict(self):
+        ipo_scripts = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "ipo_analyzer", "scripts"))
+        if ipo_scripts not in sys.path:
+            sys.path.insert(0, ipo_scripts)
+        from parse_anchor import score_anchor_rows
+        from score_ipo import score_ipo
+
+        anc = score_anchor_rows([
+            {"name": "HDFC Mutual Fund - HDFC Mid-Cap Opportunities Fund", "amount_cr": 60.0},
+            {"name": "Random Offshore VCC Fund", "amount_cr": 40.0},
+        ])
+        self.assertEqual(anc["tier_1_pct"], 60.0)
+        self.assertEqual(anc["confidence"], "HIGH")
+
+        verdict = score_ipo({
+            "ipo_type": "Mainboard",
+            "ofs_pct": 15.0,
+            "val_discount_pct": 18.0,
+            "financials": {"rev_cagr_pct": 25.0, "pat_margin_pct": 14.0, "ocf_to_pat": 1.1},
+            "anchor_score": anc,
+            "subscription": {"qib_x": 45.0},
+        })
+        self.assertEqual(verdict["verdict"], "APPLY")
+        self.assertGreaterEqual(verdict["score_100"], 70.0)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

@@ -111,15 +111,59 @@ def compute_max_drawdown(series: pd.Series) -> float | None:
     return round(float(dd.min()), 2)
 
 
+def _fetch_nifty_tri_series(start_date: pd.Timestamp) -> pd.Series:
+    """Attempt to fetch official Nifty 50 TRI from niftyindices.com via curl_cffi."""
+    try:
+        from curl_cffi import requests as cf_requests  # type: ignore
+        sess = cf_requests.Session(impersonate="chrome")
+        end_s = pd.Timestamp.today().strftime("%d-%b-%Y")
+        start_s = (start_date - pd.Timedelta(days=10)).strftime("%d-%b-%Y")
+        payload = {"cinfo": json.dumps({"name": "NIFTY 50", "startDate": start_s, "endDate": end_s, "indexName": "NIFTY 50"})}
+        resp = sess.post(
+            "https://www.niftyindices.com/Backpage.aspx/getTotalReturnIndexString",
+            json=payload,
+            headers={
+                "X-Requested-With": "XMLHttpRequest",
+                "Referer": "https://www.niftyindices.com/reports/historical-data",
+                "Content-Type": "application/json; charset=utf-8",
+            },
+            timeout=12,
+        )
+        if resp.status_code == 200:
+            raw = resp.json().get("d")
+            rows = json.loads(raw) if isinstance(raw, str) else raw
+            if rows:
+                df = pd.DataFrame(rows)
+                dt_col = next((c for c in df.columns if "date" in c.lower()), None)
+                val_col = next((c for c in df.columns if "total" in c.lower() or "close" in c.lower()), None)
+                if dt_col and val_col:
+                    df[dt_col] = pd.to_datetime(df[dt_col], errors="coerce")
+                    df[val_col] = pd.to_numeric(df[val_col], errors="coerce")
+                    df = df.dropna(subset=[dt_col, val_col]).sort_values(dt_col)
+                    return df.set_index(dt_col)[val_col]
+    except Exception:
+        pass
+    return pd.Series(dtype=float)
+
+
 def _fetch_benchmark_series(symbol: str, start_date: pd.Timestamp) -> pd.Series:
-    """Fetch benchmark daily Close series via yfinance starting before fund inception."""
+    """Fetch benchmark daily Close series; prefers Nifty 50 TRI with dividend-adjusted fallback."""
+    if symbol.upper() in ("^NSEI", "NIFTY50_TRI", "NIFTY 50 TRI"):
+        tri = _fetch_nifty_tri_series(start_date)
+        if not tri.empty:
+            return tri
     hist = yf.Ticker(symbol).history(start=(start_date - pd.Timedelta(days=10)).strftime("%Y-%m-%d"))
     if hist is None or hist.empty:
         return pd.Series(dtype=float)
     s = hist["Close"].copy()
     if s.index.tz is not None:
         s.index = s.index.tz_localize(None)
-    return s.sort_index().dropna()
+    s = s.sort_index().dropna()
+    # Adjust Price Return Index (^NSEI) by ~1.30% annualized dividend yield to approximate TRI
+    if symbol.upper() == "^NSEI" and len(s) > 1:
+        days = (s.index - s.index[0]).days.to_numpy(dtype=float)
+        s = s * (1.013 ** (days / 365.25))
+    return s
 
 
 def analyze_fund(scheme_code: str | int, benchmark_symbol: str = "^NSEI", rf_pct: float = 6.5) -> dict[str, Any]:
@@ -146,11 +190,19 @@ def analyze_fund(scheme_code: str | int, benchmark_symbol: str = "^NSEI", rf_pct
     ann_ret = float((nav_recent.iloc[-1] / nav_recent.iloc[0]) ** (365.25 / max((nav_recent.index[-1] - nav_recent.index[0]).days, 1)) - 1.0) * 100.0
     sharpe = round((ann_ret - rf_pct) / ann_vol, 2) if (ann_vol and ann_vol > 0) else None
 
-    downside = ret_f[ret_f < (rf_pct / 100.0 / 252.0)]
-    down_dev = float(np.sqrt(np.mean((downside - (rf_pct / 100.0 / 252.0)) ** 2)) * np.sqrt(252) * 100.0) if len(downside) > 5 else None
+    rf_daily = rf_pct / 100.0 / 252.0
+    ret_arr = ret_f.to_numpy(dtype=float)
+    down_diff = np.minimum(0.0, ret_arr - rf_daily)
+    # Correct Sortino downside deviation: root-mean-square across ALL N observations (not just < rf days)
+    down_dev = float(np.sqrt(np.mean(down_diff ** 2)) * np.sqrt(252) * 100.0) if len(ret_arr) > 20 else None
     sortino = round((ann_ret - rf_pct) / down_dev, 2) if (down_dev and down_dev > 0) else None
 
-    alpha = beta = down_capture = None
+    # Ulcer Index & Martin Ratio
+    dd_series = (nav_recent / nav_recent.cummax() - 1.0) * 100.0
+    ulcer_idx = round(float(np.sqrt(np.mean(dd_series.to_numpy(dtype=float) ** 2))), 2) if len(dd_series) > 5 else None
+    martin_ratio = round((ann_ret - rf_pct) / ulcer_idx, 2) if (ulcer_idx and ulcer_idx > 0) else None
+
+    alpha = beta = down_capture = info_ratio_3y = None
     roll_3y_beat_pct = roll_1y_beat_pct = None
     if not bench_s.empty:
         aligned = pd.concat([nav_recent.rename("fund"), bench_s.rename("bench")], axis=1, sort=True).dropna()
@@ -164,6 +216,11 @@ def analyze_fund(scheme_code: str | int, benchmark_symbol: str = "^NSEI", rf_pct
                 mean_f = float(r_df["fund"].mean() * 252 * 100)
                 mean_b = float(r_df["bench"].mean() * 252 * 100)
                 alpha = round(mean_f - (rf_pct + beta_val * (mean_b - rf_pct)), 2)
+
+            active_r = r_df["fund"] - r_df["bench"]
+            te = float(active_r.std(ddof=1) * np.sqrt(252) * 100.0)
+            if te > 1e-6:
+                info_ratio_3y = round(float((active_r.mean() * 252 * 100.0) / te), 2)
 
             down_days = r_df[r_df["bench"] < 0]
             if not down_days.empty and down_days["bench"].mean() != 0:
@@ -182,7 +239,7 @@ def analyze_fund(scheme_code: str | int, benchmark_symbol: str = "^NSEI", rf_pct
         if not j3.empty:
             roll_3y_beat_pct = round(float((j3["f"] > j3["b"]).mean() * 100.0), 1)
 
-    return {
+    out = {
         "scheme_code": str(meta.get("scheme_code", scheme_code)),
         "scheme_name": meta.get("scheme_name", str(scheme_code)),
         "fund_house": meta.get("fund_house", ""),
@@ -206,17 +263,85 @@ def analyze_fund(scheme_code: str | int, benchmark_symbol: str = "^NSEI", rf_pct
         "sortino": sortino,
         "alpha": alpha,
         "beta": beta,
+        "info_ratio_3y": info_ratio_3y,
+        "ulcer_index": ulcer_idx,
+        "martin_ratio": martin_ratio,
         "down_capture_pct": down_capture,
         "max_drawdown_pct": compute_max_drawdown(nav_s),
     }
+    out["mf_score_20"] = compute_mf_score(out)
+    return out
+
+
+def compute_mf_score(m: dict[str, Any]) -> float:
+    """Compute the 20-point Mutual Fund scorecard from quantitative metrics."""
+    score = 0.0
+    # 1. Rolling Consistency (0-6 pts)
+    b3 = m.get("rolling_3y_beat_pct") or 0.0
+    b1 = m.get("rolling_1y_beat_pct") or 0.0
+    score += min(4.0, (b3 / 100.0) * 4.0)
+    score += min(2.0, (b1 / 100.0) * 2.0)
+    # 2. Alpha & Info Ratio (0-6 pts)
+    alpha = m.get("alpha") or 0.0
+    ir = m.get("info_ratio_3y") or 0.0
+    if alpha >= 3.0:
+        score += 4.0
+    elif alpha > 0:
+        score += round(alpha / 3.0 * 4.0, 2)
+    if ir >= 0.5:
+        score += 2.0
+    elif ir > 0:
+        score += round(ir / 0.5 * 2.0, 2)
+    # 3. Downside & Risk-Adjusted Protection (0-5 pts)
+    sortino = m.get("sortino") or 0.0
+    dc = m.get("down_capture_pct")
+    if sortino >= 1.5:
+        score += 2.5
+    elif sortino > 0:
+        score += round(min(2.5, sortino / 1.5 * 2.5), 2)
+    if dc is not None:
+        if dc <= 80.0:
+            score += 2.5
+        elif dc <= 100.0:
+            score += round((100.0 - dc) / 20.0 * 2.5, 2)
+    # 4. Track Record Maturity (0-3 pts)
+    hist = m.get("history_years") or 0.0
+    score += 3.0 if hist >= 7.0 else (2.0 if hist >= 5.0 else (1.0 if hist >= 3.0 else 0.0))
+    return round(min(20.0, score), 2)
+
+
+_STOCK_ALIASES = {
+    "STATEBANK": "SBIN",
+    "SBIN": "SBIN",
+    "LARSENTOUBRO": "LT",
+    "LT": "LT",
+    "TATACONSULTANCYSERVICES": "TCS",
+    "TCS": "TCS",
+    "HDFCBANK": "HDFCBANK",
+    "ICICIBANK": "ICICIBANK",
+    "AXISBANK": "AXISBANK",
+    "KOTAKMAHINDRABANK": "KOTAKBANK",
+    "KOTAKBANK": "KOTAKBANK",
+    "RELIANCE": "RELIANCE",
+    "INFOSYS": "INFY",
+    "INFY": "INFY",
+    "BHARTIAIRTEL": "BHARTIARTL",
+    "BHARTIARTL": "BHARTIARTL",
+    "HINDUSTANUNILEVER": "HINDUNILVR",
+    "HINDUNILVR": "HINDUNILVR",
+    "BAJAJFINANCE": "BAJFINANCE",
+    "MAHINDRAMAHINDRA": "M&M",
+    "MM": "M&M",
+}
 
 
 def _clean_stock_key(name: str) -> str:
-    """Normalize company names/tickers for accurate cross-fund overlap matching."""
+    """Normalize company names/tickers with canonical alias map for accurate overlap matching."""
     text = re.sub(r"[^A-Z0-9 ]", " ", name.upper())
     stop = {"LTD", "LIMITED", "INDIA", "THE", "OF", "AND", "CO", "CORP", "CORPORATION", "ENTERPRISES", "INDUSTRIES", "PVT", "NS", "BO"}
     tokens = [tok for tok in text.split() if tok not in stop]
-    return "".join(tokens)
+    cleaned = "".join(tokens)
+    return _STOCK_ALIASES.get(cleaned, cleaned)
 
 
 def calculate_portfolio_overlap(holdings_map: dict[str, dict[str, float]]) -> list[dict[str, Any]]:

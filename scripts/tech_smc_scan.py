@@ -182,6 +182,42 @@ def _evaluate_tech_only(
     }
 
 
+def attach_cross_sectional_alpha(candidates: list[dict[str, Any]]) -> None:
+    """Attach Winsorized Cross-Sectional Z-Score Composite Alpha across candidates."""
+    if len(candidates) < 3:
+        for r in candidates:
+            r["quant_alpha_z"] = 0.0
+        return
+
+    import numpy as np
+
+    def _winsor_z(vals: list[float], invert: bool = False) -> list[float]:
+        arr = np.array([v if v is not None else np.nan for v in vals], dtype=float)
+        valid = arr[~np.isnan(arr)]
+        if len(valid) < 3:
+            return [0.0] * len(vals)
+        lo, hi = np.percentile(valid, [1, 99])
+        arr = np.clip(arr, lo, hi)
+        mu = float(np.nanmean(arr))
+        sd = float(np.nanstd(arr))
+        if sd < 1e-9:
+            return [0.0] * len(vals)
+        z = np.where(np.isnan(arr), 0.0, (arr - mu) / sd)
+        return [round(float(-v if invert else v), 3) for v in z]
+
+    z_roe = _winsor_z([r["fundamental"].get("roe_1y") for r in candidates])
+    z_pe = _winsor_z([r["fundamental"].get("pe") for r in candidates], invert=True)
+    z_mos = _winsor_z([r["fundamental"].get("mos_pct") for r in candidates])
+    z_adx = _winsor_z([r["tech_smc"].get("adx") for r in candidates])
+    z_tech = _winsor_z([r["tech_smc"].get("tech_score") for r in candidates])
+
+    for i, r in enumerate(candidates):
+        r["quant_alpha_z"] = round(
+            0.25 * z_tech[i] + 0.25 * z_roe[i] + 0.20 * z_mos[i] + 0.15 * z_pe[i] + 0.15 * z_adx[i],
+            3,
+        )
+
+
 def _print_format1_discovery(results: list[dict[str, Any]], universe: str, scanned_count: int) -> None:
     """Format 1 output: Autonomous Unified Fundamental + Technical/SMC discovery table."""
     print(f"\nFORMAT 1 — AUTONOMOUS NSE UNIFIED DISCOVERY ({universe}, scanned {scanned_count} tickers)")
@@ -258,6 +294,15 @@ def _print_format2_single(rec: dict[str, Any]) -> None:
         f"Fundamentals: P/E={f['pe']} (Ind {f['ind_pe_assumed']}x) | PEG={f['peg']} | "
         f"Fair Price=Rs {f['fair_price']} | MoS={f['mos_pct']}% | ROE={f['roe_1y']}% | ROCE={f['roce_1y']}% | D/E={f['de']}"
     )
+    forensic = sc.get("forensic") or {}
+    if forensic:
+        f_flags = ", ".join(forensic.get("forensic_flags") or []) or "Clean"
+        print(
+            f"Forensic: Piotroski F={forensic.get('piotroski_f')}/9 | Altman Z''={forensic.get('altman_z2')} | "
+            f"Beneish M={forensic.get('beneish_m')} | 3Y OCF/PAT={forensic.get('cash_conversion_3y')} | Flags: {f_flags}"
+        )
+    if lq and lq.get("delivery_pct") is not None:
+        print(f"NSE Delivery: {lq['delivery_pct']}% (Qty: {lq.get('delivery_qty')})")
     print(
         f"Classical Tech: Regime={t['regime']} | ADX={t['adx']} (+DI {t['plus_di']} / -DI {t['minus_di']}) | "
         f"Railway={t['railway']} | DMA 8/20/50/200: {t['dma8']} / {t['dma20']} / {t['dma50']} / {t['dma200']}"
@@ -438,12 +483,13 @@ def main() -> int:
                 continue
             candidates.append(rec)
 
-    # Sort by full BUY verdict priority + combined score + positive MoS
+    attach_cross_sectional_alpha(candidates)
+    # Sort by full BUY verdict priority + combined score + cross-sectional quant alpha
     candidates.sort(
         key=lambda r: (
             1 if r["final_verdict"].startswith("BUY") else 0,
             r["combined_score"],
-            min(40.0, max(-20.0, r["fundamental"]["mos_pct"] or 0.0)) / 10.0,
+            r.get("quant_alpha_z", 0.0),
         ),
         reverse=True,
     )
